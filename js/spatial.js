@@ -2,7 +2,11 @@
 import { App, uid, dist, segSegIntersect } from './util.js';
 import { ISO_LEVELS } from './walls.js';
 
-const PAN_MAX = 0.8; // pan estéreo limitado a ±0,8 (som a leste/oeste não sai 100% de um lado só)
+const PAN_MAX = 0.55; // pan estéreo limitado a ±0,55 (som a leste/oeste não sai quase só de um lado — cansa o ouvido)
+// 3D (HRTF): comprime o ângulo lateral. Com a posição crua (seno/cosseno) um som a 90° sai ~4× mais alto num ouvido
+// que no outro; aqui ele fica "à frente e um pouco de lado" (≈45°), ainda com direção clara mas sem desequilibrar.
+const hrtfX = (dir) => Math.sin(dir || 0) * 0.65;
+const hrtfZ = (dir) => -(Math.cos(dir || 0) + 0.6);
 
 const DB_FLOOR = -45;
 
@@ -369,8 +373,8 @@ export class Spatial {
     c.filter.frequency.setTargetAtTime(msg.cutoff || 18000, t, 0.15);
     if (this.settings.mode === 'stereo' && c.panner.pan) c.panner.pan.setTargetAtTime(Math.sin(msg.dir || 0) * PAN_MAX, t, 0.15);
     if (this.settings.mode === 'hrtf' && c.panner.positionX) {
-      c.panner.positionX.setTargetAtTime(Math.sin(msg.dir || 0), t, 0.15);
-      c.panner.positionZ.setTargetAtTime(-Math.cos(msg.dir || 0), t, 0.15);
+      c.panner.positionX.setTargetAtTime(hrtfX(msg.dir), t, 0.15);
+      c.panner.positionZ.setTargetAtTime(hrtfZ(msg.dir), t, 0.15);
     }
     c.dir = msg.dir || 0;
     this._refreshIndicator();

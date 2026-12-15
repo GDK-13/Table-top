@@ -1844,7 +1844,7 @@ export class UI {
       c.addEventListener('change', () => { set(c.checked); App.state.markDirty(); });
       body.appendChild(el('label', { class: 'chk' }, c, ' ' + label));
     };
-    chk('Paredes bloqueiam arraste de tokens de jogadores', () => st.blockMove, v => st.blockMove = v);
+    chk('Paredes bloqueiam arraste de tokens de jogadores', () => st.blockMove, v => { st.blockMove = v; App.state.broadcast({ k: 'settings.update', blockMove: !!v }); });
     chk('Jogador precisa de aprovação para abrir porta', () => App.state.scene().doorApproval, v => App.state.scene().doorApproval = v);
     chk('Pausar música no intervalo', () => st.pauseMusicOnBreak, v => st.pauseMusicOnBreak = v);
     chk('Som curto quando alguém cai', () => st.warnDisconnect !== false, v => st.warnDisconnect = v);

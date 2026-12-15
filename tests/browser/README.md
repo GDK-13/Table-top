@@ -14,3 +14,4 @@ Dependências (só para testar, não fazem parte do app):
 - `node tests/browser/ficha-sync.mjs` — ficha de personagem (ficha/index.html) embutida: painel do jogador, edição de PV/PD atualiza as barras no
   mestre e para todos, botão de perícia rola no chat de dados, mestre vê/edita a ficha do jogador, navegador vazio puxa a ficha guardada
   (sheet.get → ficha.load) e badge de ficha no chip.
+- `node tests/browser/wall-drag.mjs` — jogador arrastando token contra parede: o token para na parede conhecida sem "Ação negada", volta a andar ao recuar o ponteiro, parede desconhecida (secreta) gera um aviso só, e a opção "paredes bloqueiam" desligada deixa atravessar.

@@ -1,5 +1,5 @@
 // sw.js — service worker: rede primeiro (atualizações chegam logo), cache como reserva offline
-const CACHE = 'vtt-v20';
+const CACHE = 'vtt-v21';
 const CORE = [
   './',
   './index.html',

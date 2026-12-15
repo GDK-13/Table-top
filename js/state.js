@@ -197,6 +197,7 @@ export class State {
       fog: App.fog ? App.fog.fogPayload(part, true) : { polys: [] },
       players: this.playersFor(part),
       own: { playerId: part.playerId },
+      blockMove: !!this.campaign.settings.blockMove, // o cliente já barra o arrasto na parede (o mestre continua validando)
       clock: App.clock ? App.clock.stateMsg() : null,
       // mesma filtragem do initiative.update: jogador não vê valores/nomes de tokens ocultos
       initiative: safeInitiative(sc.initiative, sc),
@@ -566,7 +567,7 @@ export class State {
       roomName: '', sceneId: null, mapAsset: null, mapW: 0, mapH: 0, grid: emptyGrid(), wallStyle: 'lines',
       tokens: new Map(), walls: [], fog: { polys: [], mask: null, seq: 0 },
       players: [], ownPlayerId: null, clock: null, initiative: null, audio: null,
-      handout: null, breakActive: false, prepared: new Map(),
+      handout: null, breakActive: false, prepared: new Map(), blockMove: true,
     };
     this._reconnectId = null;
   }
@@ -604,6 +605,7 @@ export class State {
         v.walls = msg.walls;
         v.fog = { ...v.fog, ...msg.fog, seq: msg.fog?.seq || 0 };
         v.players = msg.players; v.ownPlayerId = msg.own?.playerId || null;
+        v.blockMove = msg.blockMove !== false;
         v.clock = msg.clock; v.initiative = msg.initiative; v.audio = msg.audio;
         v.breakActive = !!msg.breakState;
         this.rolls = (msg.recent || []).slice();
@@ -620,7 +622,12 @@ export class State {
         for (const t of msg.tokens) { v.tokens.set(t.id, t); App.render?.setTokenTarget(t.id, t.x, t.y); }
         App.render?.dirty(); break;
       }
-      case 'token.update': for (const t of msg.tokens) { if (v.tokens.has(t.id) || msg.full) { v.tokens.set(t.id, t); App.render?.setTokenTarget(t.id, t.x, t.y); } } App.render?.dirty(); break;
+      case 'token.update': for (const t of msg.tokens) {
+        if (v.tokens.has(t.id) || msg.full) { v.tokens.set(t.id, t); App.render?.setTokenTarget(t.id, t.x, t.y); }
+        const dr = App.input?._drag; // arraste em andamento recusado pelo mestre: recomeça da posição que ele aceitou
+        if (dr && dr.id === t.id && dr.last === null) { dr.last = { x: t.x, y: t.y }; dr.srv = { x: t.x, y: t.y }; }
+      } App.render?.dirty(); break;
+      case 'settings.update': v.blockMove = msg.blockMove !== false; break;
       case 'token.delete': for (const id of msg.ids) v.tokens.delete(id); App.render?.dirty(); break;
       case 'players.update': v.players = msg.players; App.ui?.refreshPlayers(); App.render?.dirty(); break;
       case 'fog.update': v.fog = { ...v.fog, ...msg, seq: msg.seq || v.fog.seq + 1 }; App.fog?.clientApply(v.fog); App.render?.dirty(); break;
@@ -637,7 +644,14 @@ export class State {
       case 'handout.close': App.handouts?.remoteClose(); break;
       case 'player.link': v.ownPlayerId = msg.playerId; break;
       case 'sheet.data': App.ficha?.onHostSheet(msg.sheet); break;
-      case 'action.reject': App.ui?.toast(`Ação negada: ${msg.reason}`, 'warn'); if (msg.reason.includes('token') || msg.reason.includes('parede')) App.ui?.resyncTokens(); break;
+      case 'action.reject': {
+        const tn = Date.now(); // a mesma recusa em sequência (arrastar contra a parede) vira um aviso só
+        if (!(this._lastReject && this._lastReject.r === msg.reason && tn - this._lastReject.t < 2000)) App.ui?.toast(`Ação negada: ${msg.reason}`, 'warn');
+        this._lastReject = { r: msg.reason, t: tn };
+        if (msg.reason.includes('parede') && App.input?._drag) { App.input._drag.last = null; App.input._drag.srv = null; } // espera o mestre devolver a posição aceita
+        if (msg.reason.includes('token') || msg.reason.includes('parede')) App.ui?.resyncTokens();
+        break;
+      }
       case 'sys': App.ui?.toast(msg.text, 'info'); break;
       case 'reaction': App.ui?.showReaction(msg); break;
       case 'sound.play': App.spatial?.clientPlay(msg); break;

@@ -1,5 +1,5 @@
 // input.js — ponteiro unificado (mouse/toque/caneta), gestos, ferramentas e atalhos
-import { App, clamp, dist, throttle, deepClone } from './util.js';
+import { App, clamp, dist, throttle, deepClone, segSegIntersect } from './util.js';
 import { newToken } from './tokens.js';
 import { snapPoint as gridSnap, snapToken, normOff, cellOf, cellRect, resizeAround } from './grid.js';
 
@@ -29,6 +29,7 @@ export class Input {
         if (t) { t.x = x; t.y = y; App.state.broadcastToken(t); App.fog.onTokenMoved(); App.spatial.touch(); App.state.markDirty(); }
       } else {
         App.net.send({ k: 'token.move', id, x, y, fromX, fromY });
+        if (this._drag && this._drag.id === id && this._drag.last !== null) this._drag.srv = { x, y }; // última posição enviada (o mestre valida a partir dela)
         const vt = App.state.view.tokens.get(id);
         if (vt) { vt.x = x; vt.y = y; App.render.setTokenTarget(id, x, y); }
       }
@@ -87,7 +88,7 @@ export class Input {
         if (door && !tok) { App.state.toggleDoor(door, 'gm'); return; }
         if (tok) {
           App.tokens.select([tok.id]);
-          if (!tok.locked) this._drag = { id: tok.id, from: { x: tok.x, y: tok.y }, moved: false, token: tok };
+          if (!tok.locked) this._drag = { id: tok.id, from: { x: tok.x, y: tok.y }, last: { x: tok.x, y: tok.y }, srv: { x: tok.x, y: tok.y }, moved: false, token: tok };
           return;
         }
       }
@@ -306,6 +307,16 @@ export class Input {
       this._moveSend(d.id, x, y);
     } else {
       const vt = App.state.view.tokens.get(d.id); if (!vt) return;
+      if (App.state.view.blockMove !== false) { // paredes que o jogador conhece: o token para na parede em vez de pedir e ser recusado
+        if (d.last === null) return; // recusado pelo mestre: espera a posição aceita voltar
+        const segs = [];
+        for (const w of App.state.view.walls || []) if (App.walls.blocksMove(w)) for (const s of w.segs) segs.push(s);
+        for (const from of [d.last, d.srv]) {
+          if (!from) continue;
+          for (const s of segs) if (segSegIntersect(from, { x, y }, s.a, s.b, 1e-6)) return;
+        }
+      }
+      d.last = { x, y };
       vt.x = x; vt.y = y;
       App.render.setTokenTarget(d.id, x, y);
       this._moveSend(d.id, x, y, d.from.x, d.from.y);
