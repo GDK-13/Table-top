@@ -1523,7 +1523,7 @@ export class UI {
       const cell = (ok, txt, why = '') => el('span', { class: `ck ${ok ? 'ok' : 'bad'}`, title: ok ? '' : (why || 'pendência') }, svgIcon(ok ? 'check' : 'cross', 13), txt);
       // sons de tokens visíveis da cena recebidos por este jogador
       const needed = new Set();
-      if (sc && p.role !== 'spectator') for (const t of sc.tokens) { // espectador não recebe sons de token
+      if (sc) for (const t of sc.tokens) { // espectadores também recebem sons de token
         if (!App.state.canSeeToken(p, t)) continue;
         for (const s of t.sounds || []) if (s.hash) needed.add(s.hash);
       }
@@ -1585,7 +1585,25 @@ export class UI {
   }
   linkDialog(connId) {
     const players = App.state.campaign.players;
-    this.ctx(innerWidth / 2, 140, players.map(p => [p.name, () => { App.state.linkDevice(connId, p.id); this.toast(`Aparelho vinculado a ${p.name}.`, 'ok'); }]));
+    this.ctx(innerWidth / 2, 140, players.map(p => [p.name, () => {
+      App.state.linkDevice(connId, p.id);
+      this.toast(`Aparelho vinculado a ${p.name}.`, 'ok');
+      // só mover/ver pela luz funciona se o jogador for DONO de um token: se não for, oferece escolher um agora
+      const sc = App.state.scene(); if (!sc) return;
+      if (sc.tokens.some(t => t.type !== 'source' && (t.owners || []).includes(p.id))) return;
+      const cand = sc.tokens.filter(t => t.type !== 'source');
+      if (!cand.length) { this.toast(`${p.name} não tem token nesta cena.`, 'warn', 4000); return; }
+      this.toast(`${p.name} ainda não é dono de nenhum token. Escolha qual dar a ele.`, 'warn', 5000);
+      setTimeout(() => this.ctx(innerWidth / 2, 140, cand.map(t => [`Token: ${t.name || t.id}${(t.owners || []).length ? ' (já tem dono)' : ''}`, () => {
+        t.owners = [...new Set([...(t.owners || []), p.id])];
+        if (!(t.vision > 0)) t.vision = 6; // sem visão o token não emite luz para o jogador
+        App.state.markDirty();
+        App.fog?.invalidate?.(true); // reenvia tokens e névoa a todos
+        App.state.sendSnapshot(connId);
+        App.render?.dirty();
+        this.toast(`Token ${t.name || ''} agora é de ${p.name}.`, 'ok');
+      }])), 50);
+    }]));
   }
 
   // ================= barra inferior =================

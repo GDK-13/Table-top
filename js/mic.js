@@ -96,19 +96,22 @@ export class MicEngine {
   disable() {
     if (!this.on) return;
     const src = this._src, stream = this._stream; // o que ESTA desativação encerra (ligar logo em seguida cria outro)
+    this.on = false; // antes do fade: _applyOutGain só silencia a saída quando on é false (antes cortava seco e estalava)
     this._applyOutGain(0.06).then(() => {
       try { src?.disconnect(); } catch (e) {}
       stream?.getTracks().forEach((t) => t.stop());
       if (this._src === src) this._src = null;
       if (this._stream === stream) this._stream = null;
     });
-    this.on = false;
     this._broadcast();
     App.ui?.syncAudioUI();
   }
 
   _buildGraph(ctx) {
     this._in = ctx.createGain(); this._in.gain.value = this.gain;
+    // voz sempre mono centrada: interfaces/mics estéreo costumam ter sinal só no canal esquerdo (ou direito);
+    // fixar 1 canal faz a mixagem (L+R)/2 e o destino duplica igual nos dois lados
+    this._in.channelCount = 1; this._in.channelCountMode = 'explicit'; this._in.channelInterpretation = 'speakers';
     this._out = ctx.createGain(); this._out.gain.value = 0;
     this._msd = ctx.createMediaStreamDestination();
     this._an = ctx.createAnalyser(); this._an.fftSize = 256;
@@ -138,7 +141,7 @@ export class MicEngine {
   }
 
   _constraints() {
-    const c = { echoCancellation: this.opts.ec, noiseSuppression: this.opts.ns, autoGainControl: this.opts.agc };
+    const c = { echoCancellation: this.opts.ec, noiseSuppression: this.opts.ns, autoGainControl: this.opts.agc, channelCount: { ideal: 1 } };
     if (this.deviceId && this.deviceId !== 'default') c.deviceId = { exact: this.deviceId };
     return c;
   }

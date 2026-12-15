@@ -2,6 +2,8 @@
 import { App, uid, dist, segSegIntersect } from './util.js';
 import { ISO_LEVELS } from './walls.js';
 
+const PAN_MAX = 0.8; // pan estéreo limitado a ±0,8 (som a leste/oeste não sai 100% de um lado só)
+
 const DB_FLOOR = -45;
 
 export class Spatial {
@@ -92,7 +94,7 @@ export class Spatial {
         const src = ctx.createBufferSource(); src.buffer = buf; src.loop = inst.loop;
         const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = r.cutoff || 18000;
         const gain = ctx.createGain(); gain.gain.value = Math.max(0.001, r.vol * 0.8);
-        const pan = ctx.createStereoPanner(); pan.pan.value = Math.sin(r.dir || 0);
+        const pan = ctx.createStereoPanner(); pan.pan.value = Math.sin(r.dir || 0) * PAN_MAX;
         src.connect(filter); filter.connect(gain); gain.connect(pan); pan.connect(ctx.destination);
         src.start();
         src.onended = () => { if (this._gmListen.get(id)?.src === src) { this._gmListen.delete(id); if (!inst.loop) this._gmDone.add(id); } };
@@ -109,7 +111,7 @@ export class Spatial {
       const c = this._gmListen.get(id);
       if (!c) { if (r?.audible && !this._gmDone.has(id)) this._buildGmListen([inst]); continue; }
       c.gain.gain.value = r?.audible ? r.vol * 0.8 : 0; // inaudível: fica mudo, sem reiniciar o som depois
-      if (r?.audible) { c.filter.frequency.value = r.cutoff || 18000; c.pan.pan.value = Math.sin(r.dir || 0); }
+      if (r?.audible) { c.filter.frequency.value = r.cutoff || 18000; c.pan.pan.value = Math.sin(r.dir || 0) * PAN_MAX; }
     }
   }
   async _scheduleEnd(inst) { // som de uma vez: sai da lista quando termina (não toca de novo para quem chegar depois)
@@ -199,8 +201,21 @@ export class Spatial {
 
   computeFor(part, inst) {
     const sc = this.scene(); if (!sc) return null;
+    if (part.role === 'spectator') { // espectador não tem token: ouve do ponto de cada token de jogador e fica com o som mais alto
+      let best = null;
+      for (const t of sc.tokens) {
+        if (t.type === 'source' || !(t.owners || []).length) continue;
+        const r = this._computeFrom(sc, t, inst);
+        if (r && (!best || (r.audible && (!best.audible || r.volDb > best.volDb)))) best = r;
+      }
+      return best;
+    }
     const listener = this.listenerOf(part);
     if (!listener) return null;
+    return this._computeFrom(sc, listener, inst);
+  }
+
+  _computeFrom(sc, listener, inst) {
     const tk = sc.tokens.find(x => x.id === inst.tokenId); // o som segue o token
     if (tk) inst.pos = { x: tk.x, y: tk.y };
     const em = inst.pos;
@@ -352,7 +367,7 @@ export class Spatial {
     const target = msg.vol * this.settings.volume;
     c.gain.gain.setTargetAtTime(Math.max(0.0001, target), t, ramp ? 0.15 : 0.02); // suaviza ~150 ms
     c.filter.frequency.setTargetAtTime(msg.cutoff || 18000, t, 0.15);
-    if (this.settings.mode === 'stereo' && c.panner.pan) c.panner.pan.setTargetAtTime(Math.sin(msg.dir || 0), t, 0.15);
+    if (this.settings.mode === 'stereo' && c.panner.pan) c.panner.pan.setTargetAtTime(Math.sin(msg.dir || 0) * PAN_MAX, t, 0.15);
     if (this.settings.mode === 'hrtf' && c.panner.positionX) {
       c.panner.positionX.setTargetAtTime(Math.sin(msg.dir || 0), t, 0.15);
       c.panner.positionZ.setTargetAtTime(-Math.cos(msg.dir || 0), t, 0.15);

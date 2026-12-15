@@ -78,6 +78,7 @@ export class State {
     const part = { connId, name, role, playerId: rec?.id || null, reconnectId, connected: true, rtt: null, path: null, audioReady: false, isMobile: !!isMobile, joinedAt: now(), lastPong: now(), hasMap: false, hasSounds: new Set(), listenerToken: null, assets: new Set(), rejoined };
     this.participants.set(connId, part);
     this.markDirty();
+    if (App.fog) App.fog._dirty = true; // quem entra pode ser dono de visão: o snapshot dele já sai com o cálculo novo
     App.spatial?.touch?.(); // sons ativos chegam a quem entrou
     return part;
   }
@@ -93,11 +94,12 @@ export class State {
     if (stray && !stray.linkIds.length && !owned(stray.id) && !(stray.bars || []).length) this.campaign.players = this.campaign.players.filter(p => p !== stray); // registro automático vazio criado ao entrar
     part.playerId = playerId; part.name = rec.name;
     this.markDirty();
+    App.fog?.invalidate?.(true); // a luz/visão do token vinculado precisa entrar no cálculo da névoa (cache antigo não tinha este jogador)
     App.net.send(connId, { k: 'player.link', playerId, name: rec.name });
     this.sendSnapshot(connId);
     this.broadcastPlayers();
   }
-  removeParticipant(connId) { this.participants.delete(connId); App.net.drop(connId); this.broadcastPlayers(); App.ui?.refreshPlayers(); }
+  removeParticipant(connId) { this.participants.delete(connId); App.net.drop(connId); this.broadcastPlayers(); App.fog?.invalidate?.(true); /* a luz de quem saiu some da névoa compartilhada */ App.ui?.refreshPlayers(); }
   regByPart(part) { return part?.playerId ? this.campaign.players.find(p => p.id === part.playerId) : null; }
   ownsToken(part, token) {
     if (!part) return false;
@@ -278,6 +280,7 @@ export class State {
         const c = App.net.conns.get(connId);
         if (c) c.meta.role = msg.role;
         this.sendSnapshot(connId);
+        App.fog?.sendFogUpdates?.(true); // quem volta com token de visão muda a névoa compartilhada dos outros
         const verb = p.rejoined ? 'voltou à mesa' : 'entrou na mesa';
         this.broadcast({ k: 'sys', text: `${msg.name} ${verb}` }, (id) => id !== connId);
         App.ui?.toast(`${msg.name} ${verb}`, 'ok');
