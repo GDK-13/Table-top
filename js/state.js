@@ -645,11 +645,16 @@ export class State {
       case 'player.link': v.ownPlayerId = msg.playerId; break;
       case 'sheet.data': App.ficha?.onHostSheet(msg.sheet); break;
       case 'action.reject': {
-        const tn = Date.now(); // a mesma recusa em sequência (arrastar contra a parede) vira um aviso só
-        if (!(this._lastReject && this._lastReject.r === msg.reason && tn - this._lastReject.t < 2000)) App.ui?.toast(`Ação negada: ${msg.reason}`, 'warn');
-        this._lastReject = { r: msg.reason, t: tn };
-        if (msg.reason.includes('parede') && App.input?._drag) { App.input._drag.last = null; App.input._drag.srv = null; } // espera o mestre devolver a posição aceita
-        if (msg.reason.includes('token') || msg.reason.includes('parede')) App.ui?.resyncTokens();
+        // recusa por parede (inclusive a que o jogador não conhece): o token só volta à última posição aceita, sem aviso —
+        // arrastar contra a parede não pode virar enxurrada de toasts
+        const wallBlock = msg.reason.includes('parede');
+        if (!wallBlock) {
+          const tn = Date.now(); // a mesma recusa em sequência vira um aviso só
+          if (!(this._lastReject && this._lastReject.r === msg.reason && tn - this._lastReject.t < 2000)) App.ui?.toast(`Ação negada: ${msg.reason}`, 'warn');
+          this._lastReject = { r: msg.reason, t: tn };
+        }
+        if (wallBlock && App.input?._drag) { App.input._drag.last = null; App.input._drag.srv = null; } // espera o mestre devolver a posição aceita
+        if (msg.reason.includes('token') || wallBlock) App.ui?.resyncTokens();
         break;
       }
       case 'sys': App.ui?.toast(msg.text, 'info'); break;

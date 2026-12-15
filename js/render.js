@@ -75,7 +75,7 @@ export class Render {
     }
     return {
       tokens: [...st.view.tokens.values()], walls: st.view.walls,
-      fogCanvas: () => App.fog.clientFog, gmView: false, opaqueFog: true, scene: null,
+      fogCanvas: () => App.fog.clientFogFrame(), gmView: false, opaqueFog: true, scene: null,
     };
   }
 

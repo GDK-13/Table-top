@@ -51,14 +51,14 @@ await t('depois de bloqueado, voltar o ponteiro para o lado livre move o token d
   const p = await pos();
   assert.deepEqual(p, [480, 480], 'voltou ao encaixe da célula: ' + p);
 });
-await t('parede que o jogador NÃO conhece: o mestre recusa e o aviso aparece uma vez só', async () => {
+await t('parede que o jogador NÃO conhece: o mestre recusa e NENHUM aviso aparece', async () => {
   await host.evaluate(() => { const ws = App.state.scene().walls.find(w => w.id === 'ws'); ws.kind = 'secret'; ws.revealed = false; App.state.broadcastWalls(); });
   await sleep(500); await reset(380);
   await drag(380, 780);
   const p = await pos();
   assert.ok(p[0] < 630, 'o mestre barrou: ' + p);
   const toasts = await A.evaluate(() => window.__toasts.filter(m => m.includes('negada')));
-  assert.ok(toasts.length <= 1, 'aviso repetido ' + toasts.length + 'x');
+  assert.equal(toasts.length, 0, 'sem aviso: ' + toasts.length + 'x');
 });
 await t('mestre desliga "paredes bloqueiam": o jogador atravessa', async () => {
   await host.evaluate(() => { App.state.campaign.settings.blockMove = false; App.state.broadcast({ k: 'settings.update', blockMove: false }); });

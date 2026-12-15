@@ -3,6 +3,8 @@
 import { App, uid, pointInPoly, segSegIntersect, dist, clamp } from './util.js';
 
 const EPS_ANG = 0.0009;
+const FADE_MS = 130; // transição entre duas atualizações de névoa no jogador
+const FOG_MAX_PX = 1400; // lado maior da máscara de névoa em px (era 2048): recompor é ~2× mais leve e a borda já é esmaecida
 
 export class Fog {
   constructor() {
@@ -112,7 +114,7 @@ export class Fog {
   ensureCanvases() {
     const sc = this.scene(); if (!sc || !sc.mapW) { this.ready = false; return; }
     if (sc.fog.explored) delete sc.fog.explored; // campanhas antigas guardavam a área explorada
-    const scale = Math.min(0.5, 2048 / Math.max(sc.mapW, sc.mapH));
+    const scale = Math.min(0.5, FOG_MAX_PX / Math.max(sc.mapW, sc.mapH));
     const w = Math.max(1, Math.round(sc.mapW * scale)), h = Math.max(1, Math.round(sc.mapH * scale));
     if (this.maskW !== w || this.maskH !== h) {
       this.maskW = w; this.maskH = h; this.scale = scale;
@@ -195,13 +197,23 @@ export class Fog {
   sendFogUpdates(force = false, throttled = false) {
     if (!App.net || this._sending) return;
     const nowT = performance.now();
-    if (throttled && !force && nowT - this._lastSend < 250) return;
+    // arrastando: a névoa vai a cada ~100 ms (só o polígono de visão, sem repetir pintura/tokens/paredes);
+    // o pacote completo continua a cada 250 ms e no envio final — a névoa anda "colada" no token
+    let light = false;
+    if (throttled && !force) {
+      if (nowT - this._lastSend < 100) return;
+      light = nowT - (this._lastFull || 0) < 250;
+    }
     this._lastSend = nowT;
+    if (!light) this._lastFull = nowT;
     this.computeVis(true); // um cálculo fresco único por envio (não um por participante)
     for (const [connId, part] of App.state.participants) {
       if (part.role === 'gm') continue;
       try {
-        App.net.send(connId, { k: 'fog.update', ...this.fogPayload(part) });
+        const payload = this.fogPayload(part);
+        if (light) delete payload.painted; // não mudou desde o último envio completo; o jogador mantém a que já tem
+        App.net.send(connId, { k: 'fog.update', ...payload });
+        if (light) continue;
         // a visibilidade pode ter mudado: reenvia tokens e paredes filtradas
         const toks = App.state.tokensFor(part);
         const wls = App.state.wallsFor(part);
@@ -240,15 +252,36 @@ export class Fog {
   }
 
   // ---------- cliente ----------
+  // névoa a desenhar agora: mistura o quadro anterior com o novo enquanto a transição dura
+  clientFogFrame() {
+    const c = this.clientFog; if (!c) return null;
+    const t = this._fadeT0 ? (performance.now() - this._fadeT0) / FADE_MS : 1;
+    if (t >= 1 || !this._fadeFrom) { this._fadeT0 = 0; return c; }
+    if (!this._fadeMix || this._fadeMix.width !== c.width || this._fadeMix.height !== c.height) this._fadeMix = mkCanvas(c.width, c.height);
+    const m = this._fadeMix.getContext('2d');
+    m.clearRect(0, 0, c.width, c.height);
+    m.globalCompositeOperation = 'source-over'; m.globalAlpha = 1 - t; m.drawImage(this._fadeFrom, 0, 0);
+    m.globalCompositeOperation = 'lighter'; m.globalAlpha = t; m.drawImage(c, 0, 0); // mesma cor de névoa nos dois: soma ponderada dos alfas
+    m.globalAlpha = 1; m.globalCompositeOperation = 'source-over';
+    App.render?.dirty(); // continua redesenhando até acabar
+    return this._fadeMix;
+  }
   clientApply(fog) {
     const v = App.state.view;
     if (!this.clientFog || this.clientFog._key !== `${v.mapW}x${v.mapH}`) {
-      const scale = Math.min(0.5, 2048 / Math.max(v.mapW || 1, v.mapH || 1));
+      const scale = Math.min(0.5, FOG_MAX_PX / Math.max(v.mapW || 1, v.mapH || 1));
       this.clientFog = mkCanvas(Math.max(1, Math.round((v.mapW || 1) * scale)), Math.max(1, Math.round((v.mapH || 1) * scale)));
       this.clientFog._key = `${v.mapW}x${v.mapH}`;
       this.clientFog._scale = scale;
     }
     const c = this.clientFog, s = c._scale;
+    // guarda o quadro anterior: o render faz a transição suave (~130 ms) em vez de "pular" a cada atualização
+    if (c._hasFrame && this._fadeOK !== false) {
+      const prev = this._fadeFrom && this._fadeFrom.width === c.width && this._fadeFrom.height === c.height ? this._fadeFrom : (this._fadeFrom = mkCanvas(c.width, c.height));
+      const pc = prev.getContext('2d'); pc.globalCompositeOperation = 'source-over'; pc.globalAlpha = 1; pc.clearRect(0, 0, c.width, c.height); pc.drawImage(c, 0, 0);
+      this._fadeT0 = performance.now();
+    }
+    c._hasFrame = true;
     composeFog(c, s, {
       painted: fog.painted || [], bright: fog.polys || [], dim: fog.dim || [],
       auto: fog.mode === 'auto' || fog.mode === 'mixed',
@@ -291,6 +324,22 @@ function blurLayer(l, px) {
 }
 function makeLayer(W, H, draw, soft) { const l = mkCanvas(W, H); const c = l.getContext('2d'); c.fillStyle = c.strokeStyle = '#fff'; draw(c); return soft ? blurLayer(l, soft) : l; }
 
+// blur nativo (GPU) quando o navegador tem ctx.filter; Safari antigo cai no blurLayer acima
+let _filterOK = null;
+function nativeBlur() {
+  if (_filterOK === null) { try { _filterOK = 'filter' in CanvasRenderingContext2D.prototype && typeof document !== 'undefined'; } catch (e) { _filterOK = false; } }
+  return _filterOK;
+}
+// uma única camada de trabalho por tamanho, reaproveitada a cada recomposição (antes: ~6 canvases novos por quadro)
+let _scratch = null;
+function scratchLayer(W, H) {
+  if (!_scratch || _scratch.width !== W || _scratch.height !== H) _scratch = mkCanvas(W, H);
+  const c = _scratch.getContext('2d');
+  c.setTransform(1, 0, 0, 1, 0, 0); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; c.filter = 'none';
+  c.clearRect(0, 0, W, H); c.fillStyle = c.strokeStyle = '#fff';
+  return _scratch;
+}
+
 export const FOG_COLOR = '#04060a', DIM_CLEAR = 0.7;
 // Compõe a máscara de névoa (escuro = coberto) em c. Camadas, da mais escura para a mais clara:
 //  revelado à mão (em ordem: revelar/cobrir) → penumbra (70%) → luz plena (100%)
@@ -299,17 +348,27 @@ export function composeFog(c, s, o) {
   ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
   ctx.clearRect(0, 0, W, H); ctx.fillStyle = FOG_COLOR; ctx.fillRect(0, 0, W, H);
   const soft = o.soft || 0;
-  const erase = (layer, alpha) => { ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = alpha; ctx.drawImage(layer, 0, 0, W, H); ctx.restore(); };
+  const native = nativeBlur();
+  // desenha numa camada (reaproveitada) e apaga a névoa com ela, já esmaecida
+  const eraseWith = (draw, px, alpha) => {
+    let layer;
+    if (native) { layer = scratchLayer(W, H); draw(layer.getContext('2d')); }
+    else layer = makeLayer(W, H, draw, px);
+    ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = alpha;
+    if (native && px >= 1.5) ctx.filter = `blur(${(px * 0.55).toFixed(2)}px)`;
+    ctx.drawImage(layer, 0, 0, W, H);
+    ctx.restore();
+  };
   const painted = o.painted || [];
   if (painted.length) {
-    erase(makeLayer(W, H, (l) => { // as operações valem na ordem: revelar acende, cobrir apaga o que foi revelado antes
+    eraseWith((l) => { // as operações valem na ordem: revelar acende, cobrir apaga o que foi revelado antes
       for (const op of painted) { l.globalCompositeOperation = op.reveal ? 'source-over' : 'destination-out'; drawPaintOp(l, op, s); }
       l.globalCompositeOperation = 'source-over';
-    }, soft * 0.5), 1);
+    }, soft * 0.5, 1);
   }
   if (o.auto) {
-    if (o.dim?.length) erase(makeLayer(W, H, (l) => { for (const poly of o.dim) { polyPath(l, poly, s); l.fill(); } }, soft), DIM_CLEAR);
-    if (o.bright?.length) erase(makeLayer(W, H, (l) => { for (const poly of o.bright) { polyPath(l, poly, s); l.fill(); } }, soft), 1);
+    if (o.dim?.length) eraseWith((l) => { for (const poly of o.dim) { polyPath(l, poly, s); l.fill(); } }, soft, DIM_CLEAR);
+    if (o.bright?.length) eraseWith((l) => { for (const poly of o.bright) { polyPath(l, poly, s); l.fill(); } }, soft, 1);
   }
   return c;
 }
