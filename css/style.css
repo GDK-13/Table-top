@@ -588,3 +588,42 @@ body.pop-audio .au-sfx-grid { grid-template-columns: repeat(auto-fill, minmax(cl
 .pop-off-box { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 26px 30px; max-width: min(420px, 92vw); box-shadow: var(--shadow); }
 .pop-off-box svg { color: var(--warn); }
 .pop-off-msg { margin: 0; font-weight: 600; }
+
+/* ---------- acabamento: alturas, alinhamento e respiro consistentes ---------- */
+:root { --ctl: 36px; }
+.btn, .btn.small, .inp, .inp.small, .clock { min-height: var(--ctl); }
+.btn.small { padding: 5px 11px; }
+.btn.big { min-height: 46px; }
+.row + .row, .row + .btn, .btn + .row { margin-top: 8px; }
+.row > .row + .row, .row > .btn { margin-top: 0; }
+.inp { transition: border-color .15s, box-shadow .15s; }
+.inp:focus { box-shadow: 0 0 0 3px rgba(124,179,233,.18); }
+.hint { line-height: 1.45; text-wrap: pretty; }
+input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); }
+input[type=range] { accent-color: var(--accent); }
+.sp-body, .lobby, .modal { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+
+/* lobby */
+.lobby { padding: 28px; border-radius: 16px; }
+.lobby label:not(.chk) { margin-top: 16px; }
+.lobby label.chk { margin: 10px 0; }
+.lobby .btn.big { width: 100%; margin-top: 8px; }
+
+/* barra inferior: tudo centrado na mesma linha */
+.bottombar { align-items: center; gap: 10px; border-radius: 18px; }
+.bottombar .inp, .bottombar .btn, .bottombar .clock, .bottombar .ibtn { height: var(--ctl); min-height: var(--ctl); margin: 0; }
+.bottombar .ibtn { width: var(--ctl); min-width: var(--ctl); }
+.players-dock:has(> .hint), .players-dock > .hint { white-space: nowrap; max-width: none; margin: 0; }
+
+@media (pointer: coarse) { :root { --ctl: 42px; } }
+@media (max-width: 560px) {
+  .bottombar { width: calc(100vw - 2 * var(--edge)); justify-content: space-between; gap: 4px; padding: 6px; }
+  .players-dock > .hint { display: none; }
+  .clock-box { flex-direction: row; }
+  .clock-box .btn { font-size: 0; gap: 0; width: var(--ctl); padding: 0; }
+  .quick-dice input { width: 56px; }
+}
+@media (max-width: 560px) {
+  .bottombar .ibtn { width: 32px; min-width: 32px; }
+  .bottombar .quick-dice input { width: 48px; }
+}
