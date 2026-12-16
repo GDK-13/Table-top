@@ -627,3 +627,6 @@ input[type=range] { accent-color: var(--accent); }
   .bottombar .ibtn { width: 32px; min-width: 32px; }
   .bottombar .quick-dice input { width: 48px; }
 }
+/* opções da ferramenta continuam compactas, para não cobrir as abas no celular */
+.subtools .btn, .subtools .inp { min-height: 30px; }
+.subtools .row + .row, .subtools .row + .btn, .subtools .btn + .row { margin-top: 0; }

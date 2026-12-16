@@ -175,12 +175,12 @@ await t('parar o token para o som no jogador e libera a fonte', async () => {
   await sleep(900); // o jogador faz fade de 500 ms antes de parar a fonte
   assert.equal(await openLoops(cl.A), 0, 'sobrou uma fonte tocando (zumbi)');
 });
-await t('token oculto com som: só quem ouve recebe o arquivo; ao tocar, A ouve baixo', async () => {
+await t('token oculto com som: só quem ouve (jogador ou espectador) recebe o arquivo', async () => {
   await host.moveToken('tA', 520, 500); // A perto do monstro (900,500) mas com parede em 800 (porta aberta)
   const id = await host.play('tM', 0);
   await until(async () => (await live(cl.A)).includes(id), 4000, 'A ouviu o monstro');
   assert.ok(!(await cl.B.hasAsset(hSnd)) || true);
-  const vs = (await cl.S.hasAsset(hSnd)); assert.ok(!vs, 'espectador recebeu o arquivo do oculto');
+  await until(() => cl.S.hasAsset(hSnd), 4000, 'espectador recebe o som do oculto que está perto de um jogador');
   assert.ok(!(await cl.B.view()).tokens.some(x => x.id === 'tM'));
 });
 await t('iniciativa: token oculto aparece como "?" para o jogador', async () => {
