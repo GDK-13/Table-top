@@ -86,6 +86,7 @@ class Main {
         const camp = await storage.importZip(f);
         App.state.campaign = camp;
         await storage.kvSet('campaign', camp);
+        App.ui.refreshLobby?.();
         App.ui.toast(`Campanha "${camp.name}" importada.`, 'ok');
         if (this.role === 'host' && App.state.scene()) {
           App.spatial?.stopAll?.();

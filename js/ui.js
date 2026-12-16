@@ -70,16 +70,42 @@ export class UI {
   buildLobby() {
     this.root.innerHTML = '';
     const storedRadmin = localStorage.getItem('radminIp') || '';
-    const roomName = el('input', { class: 'inp', value: 'Mesa de RPG' });
+    const roomName = el('input', { class: 'inp', value: localStorage.getItem('tableName') || 'Mesa de RPG', maxlength: 60 });
     const radminIp = el('input', { class: 'inp', placeholder: 'Ex.: 26.12.34.56 (IP mostrado no app Radmin)', value: storedRadmin });
     const vpnOnly = el('input', { type: 'checkbox' });
     const manual = el('input', { type: 'checkbox' });
+    vpnOnly.checked = localStorage.getItem('vpnOnly') === '1';
+    manual.checked = localStorage.getItem('manualRoom') === '1';
     const status = el('p', { class: 'hint' });
+    const current = el('p', { class: 'hint', 'aria-live': 'polite' });
+    // mostra qual campanha será aberta e traz o nome dela para o campo
+    const refresh = () => {
+      const c = App.state.campaign;
+      if (!c) { current.textContent = 'Nenhuma campanha salva: será criada uma nova.'; return; }
+      const n = c.scenes?.length || 0;
+      current.textContent = `Campanha atual: ${c.name} (${n} ${n === 1 ? 'cena' : 'cenas'})`;
+      if (c.name && c.name !== 'Nova campanha') roomName.value = c.name;
+    };
+    this.refreshLobby = refresh;
+    const pick = (isNew, silent) => App.main.chooseCampaign(isNew, silent).then(refresh);
     const go = el('button', { class: 'btn primary big', onclick: start }, 'Criar sala');
+    const ipWarn = el('p', { class: 'hint warn-text', 'aria-live': 'polite' });
+    const checkIp = () => {
+      const v = radminIp.value.trim();
+      const ok = /^(\d{1,3}\.){3}\d{1,3}$/.test(v) && v.split('.').every(n => Number(n) <= 255);
+      ipWarn.textContent = v && !ok ? 'Esse IP parece incompleto. O formato é como 26.12.34.56.'
+        : !v && vpnOnly.checked ? 'Com "Somente VPN", preencha o IP do Radmin.' : '';
+    };
+    radminIp.addEventListener('input', checkIp);
+    vpnOnly.addEventListener('change', checkIp);
+    checkIp();
     async function start() {
       go.disabled = true;
       status.textContent = 'Criando sala…';
       localStorage.setItem('radminIp', radminIp.value.trim());
+      localStorage.setItem('tableName', roomName.value.trim());
+      localStorage.setItem('vpnOnly', vpnOnly.checked ? '1' : '0');
+      localStorage.setItem('manualRoom', manual.checked ? '1' : '0');
       App.main.startHost({
         name: roomName.value.trim() || 'Mesa de RPG',
         radminIp: radminIp.value.trim(),
@@ -93,32 +119,40 @@ export class UI {
       el('label', {}, 'Nome da mesa'), roomName,
       el('label', {}, 'Campanha'),
       el('div', { class: 'row' },
-        el('button', { class: 'btn', onclick: () => App.main.chooseCampaign(true) }, 'Nova'),
-        el('button', { class: 'btn', onclick: () => App.main.chooseCampaign(false) }, 'Continuar salva'),
+        el('button', { class: 'btn', onclick: () => pick(true) }, 'Nova'),
+        el('button', { class: 'btn', onclick: () => pick(false) }, 'Continuar salva'),
         el('button', { class: 'btn', onclick: () => App.main.importCampaign() }, 'Importar .vtt.zip'),
       ),
+      current,
       el('label', {}, 'Rede Radmin VPN (opcional, Windows)'),
       radminIp,
+      ipWarn,
       el('label', { class: 'chk' }, vpnOnly, ' Somente VPN (desliga o STUN)'),
       el('label', { class: 'chk' }, manual, ' Sala sem broker (sinalização manual por código)'),
       status, go,
       el('p', { class: 'hint' }, 'O navegador não descobre sozinho o IP do Radmin; cole o IP exibido no app Radmin.'),
     );
+    card.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !go.disabled) start(); });
     this.root.appendChild(card);
-    App.main.chooseCampaign(false, true);
+    pick(false, true).then(() => { if (matchMedia('(pointer: fine)').matches) roomName.select(); });
   }
 
   showRoomReady(roomId, manual) {
     const base = location.origin + location.pathname;
     const join = `${base}#/join/${roomId}`;
     const watch = `${base}#/watch/${roomId}`;
-    const copy = (txt, btn) => { navigator.clipboard?.writeText(txt); this.toast('Copiado!', 'ok', 1200); };
+    const copy = async (txt) => {
+      try { await navigator.clipboard.writeText(txt); this.toast('Copiado!', 'ok', 1200); }
+      catch { this.toast('Não deu para copiar. Selecione o link e copie manualmente.', 'err'); }
+    };
+    const selectAll = (e) => e.target.select();
     const body = el('div', {},
       el('p', { class: 'hint' }, 'Sala criada. Compartilhe os links:'),
       el('label', {}, 'Jogadores'),
-      el('div', { class: 'row' }, el('input', { class: 'inp grow', readonly: true, value: join }), el('button', { class: 'btn', onclick: (e) => copy(join, e.target) }, 'Copiar')),
+      el('div', { class: 'row' }, el('input', { class: 'inp grow', readonly: true, value: join, onclick: selectAll }), el('button', { class: 'btn', onclick: () => copy(join) }, 'Copiar')),
       el('label', {}, 'Espectadores (visão do Grupo, sem controlar)'),
-      el('div', { class: 'row' }, el('input', { class: 'inp grow', readonly: true, value: watch }), el('button', { class: 'btn', onclick: (e) => copy(watch, e.target) }, 'Copiar')),
+      el('div', { class: 'row' }, el('input', { class: 'inp grow', readonly: true, value: watch, onclick: selectAll }), el('button', { class: 'btn', onclick: () => copy(watch) }, 'Copiar')),
+      el('button', { class: 'btn', onclick: () => copy(`Entre na mesa "${App.state.campaign.name}": ${join}`) }, 'Copiar convite com o nome da mesa'),
       manual ? el('p', { class: 'hint warn-text' }, 'Modo sem broker: gere um código para cada jogador no painel "Testar conexão" durante a mesa.') : null,
     );
     const openAction = App.render
