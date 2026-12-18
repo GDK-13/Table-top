@@ -1,9 +1,10 @@
 import { detectGrid, normOff as gridNormOff } from './grid.js';
 // ui.js — interface: lobby, tela de entrada, barras, painéis, menus e diálogos
 import { App, el, escapeHtml, clamp, COLORS8, uid, deepClone, formatClock } from './util.js';
-import { CONDITIONS } from './tokens.js';
+import { CONDITIONS, newTorch } from './tokens.js';
 import { WALL_KINDS, ISO_LEVELS } from './walls.js';
 import { BAR_PRESETS } from './resources.js';
+import { rollStats } from './dice.js';
 import { svgIcon } from './icons.js';
 import { AMB_MODES, ambModeTip } from './audio.js';
 
@@ -253,6 +254,8 @@ export class UI {
       btn('fog', svgIcon('fog'), 'Pincel de névoa', () => setTool('fog')),
       btn('note', svgIcon('pencil'), 'Anotações do mestre', () => setTool('note')),
       btn('token', svgIcon('token'), 'Novo token (cria no centro da tela)', () => this.tokenDialog(null, App.render.screenToMap(innerWidth / 2, innerHeight / 2))),
+      btn('torch', svgIcon('flame'), 'Nova tocha — ilumina a névoa para todos (cria no centro da tela)', () => this.tokenDialog(null, App.render.screenToMap(innerWidth / 2, innerHeight / 2), false, 'torch')),
+      btn('emitter', svgIcon('music'), 'Novo emissor de som — sempre oculto para os jogadores (cria no centro da tela)', () => this.tokenDialog(null, App.render.screenToMap(innerWidth / 2, innerHeight / 2), false, 'source')),
       el('span', { class: 'tsep' }),
       btn('lock', svgIcon('lock'), 'Travar/destravar seleção (L)', () => { App.tokens.selectedTokens().forEach(t => App.undo.toggleLockToken(t.id)); }),
       btn('viewas', svgIcon('eye'), 'Ver como… (V)', () => this.cycleViewAs()),
@@ -540,7 +543,7 @@ export class UI {
     const grid = el('div', { class: 'token-grid' });
     for (const item of App.tokens.libSearch(search.value)) {
       const card = el('div', { class: 'token-card', draggable: true, title: item.name + ' — arraste para o mapa' },
-        item.img ? el('img', { src: '', alt: '' }) : el('div', { class: 'tok-placeholder' }, item.name[0] || '?'),
+        item.img ? el('img', { src: '', alt: '' }) : el('div', { class: 'tok-placeholder' }, item.type === 'torch' ? svgIcon('flame', 26) : item.type === 'source' ? svgIcon('music', 26) : (item.name[0] || '?')),
         el('span', { class: 'tok-name' }, item.name));
       if (item.img) App.assets.getUrl(item.img).then(u => { if (u) card.querySelector('img').src = u; });
       card.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'lib:' + item.id));
@@ -563,6 +566,10 @@ export class UI {
       el('div', { class: 'row' },
         el('button', { class: 'btn small', onclick: () => this.tokenDialog(null) }, svgIcon('token', 14), ' Token na biblioteca'),
       ),
+      el('div', { class: 'row' },
+        el('button', { class: 'btn small', title: 'Token de luz: ilumina a névoa para todos, com efeito de fogo', onclick: () => this.tokenDialog(null, null, false, 'torch') }, svgIcon('flame', 14), ' Tocha'),
+        el('button', { class: 'btn small', title: 'Toca sons constantes (loop ou repetição) com áudio direcional; sempre oculto para os jogadores', onclick: () => this.tokenDialog(null, null, false, 'source') }, svgIcon('music', 14), ' Emissor de som'),
+      ),
       el('p', { class: 'hint' }, 'Arraste um card para o mapa (cópia com numeração automática) ou entre pastas aqui.'),
       grid,
     );
@@ -583,8 +590,13 @@ export class UI {
   }
 
   // ================= diálogo de token =================
-  async tokenDialog(token, atPos = null, isLib = false) {
-    const t = token ? deepClone(token) : { name: 'Novo token', nameVisible: true, img: null, size: 1, owners: [], visibility: 'visible', vision: 0, conditions: [], rotation: 0, arrow: false, auras: [], sounds: [], type: 'normal', locked: false };
+  async tokenDialog(token, atPos = null, isLib = false, preset = null) {
+    // preset: 'torch' | 'source' abrem o diálogo já configurados para tocha / emissor de som
+    const base = { name: 'Novo token', nameVisible: true, img: null, size: 1, owners: [], visibility: 'visible', vision: 0, conditions: [], rotation: 0, arrow: false, auras: [], sounds: [], type: 'normal', locked: false };
+    if (!token && preset === 'torch') Object.assign(base, { name: 'Tocha', size: 0.5, type: 'torch', nameVisible: false, torch: newTorch() });
+    if (!token && preset === 'source') Object.assign(base, { name: 'Emissor de som', size: 0.5, type: 'source', nameVisible: false, sounds: [{ name: '', hash: null, volume: 1, range: 12, loop: true, auto: true, spatial: true, throughWalls: false }] });
+    const t = token ? deepClone(token) : base;
+    if (t.type === 'torch') t.torch = newTorch(t.torch);
     const players = App.state.campaign.players;
     const body = el('div', { class: 'col' });
     const nameInp = el('input', { class: 'inp', value: t.name });
@@ -599,8 +611,9 @@ export class UI {
     const arrow = el('input', { type: 'checkbox', checked: t.arrow ? true : null });
     const rot = el('input', { class: 'inp', type: 'number', value: t.rotation || 0, step: 15 });
     const typeSel = el('select', { class: 'inp' },
-      el('option', { value: 'normal', selected: t.type !== 'source' }, 'Token comum'),
-      el('option', { value: 'source', selected: t.type === 'source' }, 'Fonte de som (só mestre)'));
+      el('option', { value: 'normal', selected: t.type !== 'source' && t.type !== 'torch' }, 'Token comum'),
+      el('option', { value: 'torch', selected: t.type === 'torch' }, 'Tocha (ilumina a névoa)'),
+      el('option', { value: 'source', selected: t.type === 'source' }, 'Emissor de som (sempre oculto aos jogadores)'));
     const ownerBoxes = players.map(p => {
       const c = el('input', { type: 'checkbox', checked: (t.owners || []).includes(p.id) ? true : null });
       c.addEventListener('change', () => { const s = new Set(t.owners || []); c.checked ? s.add(p.id) : s.delete(p.id); t.owners = [...s]; });
@@ -685,14 +698,27 @@ export class UI {
         spatial.addEventListener('change', () => s.spatial = spatial.checked);
         const walls = el('input', { type: 'checkbox', checked: s.throughWalls ? true : null });
         walls.addEventListener('change', () => s.throughWalls = walls.checked);
+        // automático: o som começa sozinho (ao ativar a cena / colocar o token) e só para quando o emissor é desligado
+        const auto = el('input', { type: 'checkbox', checked: s.auto ? true : null });
+        auto.addEventListener('change', () => s.auto = auto.checked);
+        // repetição sem loop: a cada N–M segundos (sorteado) toca de novo — vale só para som automático e sem loop
+        const repMin = el('input', { class: 'inp tiny', type: 'number', value: s.repeat?.min ?? '', min: 0, step: 1, placeholder: '0', title: 'Repetir a cada (mín., segundos) — vazio/0 = não repete' });
+        const repMax = el('input', { class: 'inp tiny', type: 'number', value: s.repeat?.max ?? '', min: 0, step: 1, placeholder: '0', title: 'Repetir a cada (máx., segundos)' });
+        const setRep = () => { const mn = Math.max(0, parseFloat(repMin.value) || 0), mx = Math.max(mn, parseFloat(repMax.value) || mn); if (mn > 0) s.repeat = { min: mn, max: mx }; else delete s.repeat; };
+        repMin.addEventListener('input', setRep); repMax.addEventListener('input', setRep);
+        const syncRep = () => { repMin.disabled = repMax.disabled = loop.checked; };
+        loop.addEventListener('change', syncRep); syncRep();
         sndList.appendChild(el('div', { class: 'col' },
           el('div', { class: 'row wrap' }, el('span', { class: 'hint' }, `Som ${i + 1}`), nm, f,
             el('button', { class: 'ibtn warn', onclick: () => { t.sounds = t.sounds.filter(x => x !== s); drawSounds(); } }, svgIcon('trash', 14))),
           el('div', { class: 'row wrap' },
             el('label', { class: 'chk' }, vol, ' vol%'), el('label', { class: 'chk' }, range, ' alc'),
-            el('label', { class: 'chk' }, loop, ' loop'), el('label', { class: 'chk' }, spatial, ' espacial'), el('label', { class: 'chk' }, walls, ' atravessa paredes'))));
+            el('label', { class: 'chk' }, loop, ' loop'), el('label', { class: 'chk' }, spatial, ' espacial'), el('label', { class: 'chk' }, walls, ' atravessa paredes')),
+          el('div', { class: 'row wrap' },
+            el('label', { class: 'chk', title: 'Toca sozinho ao ativar a cena e fica ligado até desligar o emissor' }, auto, ' automático'),
+            el('span', { class: 'hint' }, 'repetir a cada'), repMin, el('span', { class: 'hint' }, '–'), repMax, el('span', { class: 'hint' }, 's (sem loop)'))));
       });
-      if (t.sounds.length < 4) sndList.appendChild(el('button', { class: 'btn small', onclick: () => { t.sounds.push({ name: '', hash: null, volume: 1, range: 12, loop: false, spatial: true, throughWalls: false }); drawSounds(); } }, svgIcon('plus', 13), ' Som'));
+      if (t.sounds.length < 4) sndList.appendChild(el('button', { class: 'btn small', onclick: () => { t.sounds.push({ name: '', hash: null, volume: 1, range: 12, loop: t.type === 'source', auto: t.type === 'source', spatial: true, throughWalls: false }); drawSounds(); } }, svgIcon('plus', 13), ' Som'));
     };
     drawSounds();
 
@@ -721,6 +747,37 @@ export class UI {
     };
     drawTBars();
 
+    // luz da tocha (só aparece no tipo Tocha)
+    const T0 = t.torch || newTorch();
+    const tOn = el('input', { type: 'checkbox', checked: T0.on !== false ? true : null });
+    const tRad = el('input', { class: 'inp', type: 'number', value: T0.radius, min: 0, step: 0.5 });
+    const tDim = el('input', { class: 'inp', type: 'number', value: T0.dim, min: 0, step: 0.5 });
+    const tCol = el('input', { type: 'color', value: T0.color });
+    const slider = (val, min, max, onv) => {
+      const lab = el('span', { class: 'hint w40' }, Math.round(val * 100) + '%');
+      const r = el('input', { type: 'range', min, max, step: 5, value: Math.round(val * 100), class: 'grow' });
+      r.addEventListener('input', () => { lab.textContent = r.value + '%'; onv?.(+r.value / 100); });
+      return { r, lab, row: el('div', { class: 'row' }, r, lab) };
+    };
+    const tInt = slider(T0.intensity, 10, 100), tFl = slider(T0.flicker, 0, 100);
+    const torchBox = el('div', { class: 'col' },
+      el('h4', {}, 'Luz da tocha'),
+      el('label', { class: 'chk' }, tOn, ' Acesa'),
+      el('label', {}, 'Raio de luz plena (células)'), tRad,
+      el('label', {}, 'Penumbra: alcance extra com luz fraca (células)'), tDim,
+      el('label', {}, 'Intensidade (brilho e quanto da névoa a luz limpa)'), tInt.row,
+      el('label', {}, 'Oscilação do fogo (0% = luz firme)'), tFl.row,
+      el('div', { class: 'row' }, el('span', { class: 'hint' }, 'Cor da chama'), tCol),
+      el('p', { class: 'hint' }, 'A luz é cortada pelas paredes e vale para todos os jogadores (névoa automática ou mista). Dá para acender/apagar e ajustar a intensidade ao vivo selecionando o token.'));
+    const sndHead = el('h4', {}, 'Sons (até 4; atalhos 1-4 com o token selecionado)');
+    const syncType = () => {
+      torchBox.style.display = typeSel.value === 'torch' ? '' : 'none';
+      sndHead.textContent = typeSel.value === 'source' ? 'Sons do emissor (até 4) — marque "automático" para tocarem sozinhos' : 'Sons (até 4; atalhos 1-4 com o token selecionado)';
+      t.type = typeSel.value; // novos sons nascem como loop/automático no emissor
+    };
+    typeSel.addEventListener('change', syncType);
+    queueMicrotask(syncType);
+
     body.append(
       el('div', { class: 'row' },
         el('div', { class: 'col grow' },
@@ -735,6 +792,7 @@ export class UI {
         ),
         el('div', { class: 'col' }, el('label', {}, 'Imagem'), imgFile, imgPrev),
       ),
+      torchBox,
       el('h4', {}, 'Donos (jogadores que controlam)'),
       el('div', { class: 'row wrap' }, ownerBoxes.length ? ownerBoxes : el('span', { class: 'hint' }, 'Nenhum jogador conectado ainda.'),
         el('button', { class: 'btn tiny', onclick: () => { t.owners = []; ownerBoxes.forEach(b => b.querySelector('input').checked = false); } }, 'Limpar')),
@@ -742,12 +800,12 @@ export class UI {
       condRow,
       el('h4', {}, 'Auras (até 2)'),
       auraList,
-      el('h4', {}, 'Sons (até 4; atalhos 1-4 com o token selecionado)'),
+      sndHead,
       sndList,
       el('h4', {}, 'Barras (monstros/NPCs — só o mestre; sem limite de 4)'),
       tbarList,
     );
-    const ov = this.modal(token ? `Token: ${t.name}` : 'Novo token', body, [
+    const ov = this.modal(token ? `Token: ${t.name}` : preset === 'torch' ? 'Nova tocha' : preset === 'source' ? 'Novo emissor de som' : 'Novo token', body, [
       el('button', { class: 'btn', onclick: () => ov.remove() }, 'Cancelar'),
       el('button', { class: 'btn primary', onclick: async () => {
         t.name = nameInp.value.trim() || 'Token';
@@ -755,6 +813,9 @@ export class UI {
         t.visibility = visSel.value; t.vision = parseFloat(visionInp.value) || 0; t.visionDim = Math.max(0, parseFloat(dimInp.value) || 0);
         t.arrow = arrow.checked; t.rotation = parseFloat(rot.value) || 0; t.type = typeSel.value;
         t.img = imgHash;
+        if (t.type === 'torch') t.torch = newTorch({ on: tOn.checked, radius: tRad.value, dim: tDim.value, intensity: tInt.r.value / 100, flicker: tFl.r.value / 100, color: tCol.value });
+        else delete t.torch;
+        if (token && t.type !== 'torch') delete token.torch;
         if (token) Object.assign(token, t); // só ao salvar (Cancelar descarta as edições)
         ov.remove();
         if (isLib) { App.state.markDirty(); this.refreshTokensLib(); return; }
@@ -763,7 +824,7 @@ export class UI {
           const { newToken } = await import('./tokens.js');
           App.state.hostAddToken(newToken(atPos.x, atPos.y, t)); // push + broadcast + invalida névoa
         } else {
-          App.tokens.libAddItem({ name: t.name, img: t.img, size: t.size, vision: t.vision, visionDim: t.visionDim, folderId: App.tokens.libFolder, nameVisible: t.nameVisible, visibility: t.visibility, arrow: t.arrow, rotation: t.rotation, type: t.type, conditions: t.conditions, auras: t.auras, sounds: t.sounds, bars: t.bars });
+          App.tokens.libAddItem({ name: t.name, img: t.img, size: t.size, vision: t.vision, visionDim: t.visionDim, folderId: App.tokens.libFolder, nameVisible: t.nameVisible, visibility: t.visibility, arrow: t.arrow, rotation: t.rotation, type: t.type, conditions: t.conditions, auras: t.auras, sounds: t.sounds, bars: t.bars, torch: t.torch, emitOn: t.emitOn });
         }
         this.refreshTokensLib();
       } }, 'Salvar'),
@@ -786,6 +847,8 @@ export class UI {
     if (isGm) {
       this.ctx(x, y, [
         ['Editar', () => this.tokenDialog(tok), null, 'pencil'],
+        tok.type === 'torch' ? [tok.torch?.on === false ? 'Acender tocha' : 'Apagar tocha', () => this.toggleTorch(tok), null, 'flame'] : null,
+        (tok.type === 'source' || (tok.sounds || []).some(x => x.auto)) ? [tok.emitOn === false ? 'Ligar emissor de som' : 'Desligar emissor de som', () => this.toggleEmitter(tok), null, 'music'] : null,
         ['Duplicar', () => App.tokens.duplicate([tok]), null, 'copy'],
         [tok.visibility === 'hidden' ? 'Mostrar' : 'Ocultar', () => { tok.visibility = tok.visibility === 'hidden' ? 'visible' : 'hidden'; App.state.hostUpdateTokens([tok]); }, null, tok.visibility === 'hidden' ? 'eye' : 'eyeoff'],
         [tok.locked ? 'Destravar' : 'Travar', () => App.undo.toggleLockToken(tok.id), null, tok.locked ? 'unlock' : 'lock'],
@@ -827,6 +890,8 @@ export class UI {
     if (!App.state.isHost) return;
     this.ctx(x, y, [
       ['Novo token aqui', () => this.tokenDialog(null, p), null, 'token'],
+      ['Nova tocha aqui', () => this.tokenDialog(null, p, false, 'torch'), null, 'flame'],
+      ['Novo emissor de som aqui', () => this.tokenDialog(null, p, false, 'source'), null, 'music'],
       ['Rolar d20 (mestre)', () => App.dice.gmRoll('d20', 'public'), null, 'dice'],
       ['Ping', () => { App.state.broadcast({ k: 'ping', x: p.x, y: p.y }); App.render.addPing(p.x, p.y); }, null, 'crosshair'],
     ]);
@@ -1476,7 +1541,14 @@ export class UI {
     );
     this.refreshRolls(); this.refreshMacros(); this.refreshInitiative();
   }
-  onRoll(r) { this.refreshRolls(); this.diceAnim(r); }
+  onRoll(r) { this.refreshRolls(); this.diceAnim(r); App.ficha?.onRoll?.(r); }
+  // "alto / baixo": maior e menor dado que contou (só aparece com 2+ dados)
+  hiLoEl(r, cls = 'hilo') {
+    const st = rollStats(r);
+    if (!st || st.n < 2) return null;
+    return el('span', { class: cls, title: 'Maior e menor dado da rolagem' },
+      el('span', { class: 'hl-hi' }, `▲ alto ${st.hi}`), el('span', { class: 'hl-lo' }, `▼ baixo ${st.lo}`));
+  }
   refreshRolls() {
     const hist = $('#roll-history'); if (!hist) return;
     hist.innerHTML = '';
@@ -1484,16 +1556,20 @@ export class UI {
       const diceTxt = r.detail.filter(p => p.kind === 'dice').map(p => `[${p.rolls.map(x => x.v + (x.kept ? '' : '↓')).join(' ')}]`).join(' ');
       hist.appendChild(el('div', { class: `roll-row ${r.nat20 ? 'nat20' : ''} ${r.nat1 ? 'nat1' : ''}` },
         el('span', { class: 'roll-time' }, new Date(r.t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })),
-        el('strong', { class: 'grow' }, `${r.roller}: ${r.total}`),
+        el('div', { class: 'row' }, el('strong', { class: 'grow' }, `${r.roller}: ${r.total}`), this.hiLoEl(r)),
         el('span', { class: 'roll-expr' }, `${r.expr}${r.label ? ` — ${r.label}` : ''} ${diceTxt}`),
       ));
     }
   }
   diceAnim(r) {
     if (!App.dice.animEnabled) return;
-    const d = el('div', { class: 'dice-pop' }, el('div', { class: 'dice-num' }, String(r.total)));
+    if (App.ficha?.isOpen?.()) return; // com a ficha aberta o resultado aparece no cartão da própria ficha
+    const d = el('div', { class: 'dice-pop' },
+      el('div', { class: 'dice-who' }, r.roller + (r.label ? ` — ${r.label}` : '')),
+      el('div', { class: 'dice-num' }, String(r.total)),
+      this.hiLoEl(r, 'hilo big'));
     document.body.appendChild(d);
-    setTimeout(() => d.remove(), 1300);
+    setTimeout(() => d.remove(), 1900);
   }
   async macroDialog() {
     const label = await this.promptText('Nome da macro', 'Espada');
@@ -2046,16 +2122,63 @@ export class UI {
     if (!App.state?.isHost || !App.tokens) return;
     let box = $('#token-bars');
     const sel = App.tokens.selectedTokens() || [];
-    const withBars = sel.filter(t => (t.bars || []).length);
-    if (!withBars.length) { box?.remove(); return; }
+    // além das barras: tocha (acender/intensidade/oscilação) e emissor de som (ligar/tocar) ganham controles ao vivo
+    const withCtl = sel.filter(t => (t.bars || []).length || t.type === 'torch' || t.type === 'source');
+    if (!withCtl.length) { box?.remove(); return; }
     if (!box) { box = el('div', { id: 'token-bars' }); this.root.appendChild(box); }
     box.innerHTML = '';
-    for (const t of withBars) {
+    for (const t of withCtl) {
       box.appendChild(el('div', { class: 'row' }, el('strong', { class: 'ellipsis', style: { maxWidth: '160px' } }, t.name)));
-      const barsBox = el('div', { class: 'p-bars' });
-      for (const b of t.bars) this.drawTokenBar(barsBox, t, b);
-      box.appendChild(barsBox);
+      if (t.type === 'torch') this.drawTorchControls(box, t);
+      if (t.type === 'source') this.drawEmitterControls(box, t);
+      if ((t.bars || []).length) {
+        const barsBox = el('div', { class: 'p-bars' });
+        for (const b of t.bars) this.drawTokenBar(barsBox, t, b);
+        box.appendChild(barsBox);
+      }
     }
+  }
+  // ---------- tocha ----------
+  toggleTorch(t, on) {
+    t.torch = newTorch(t.torch);
+    t.torch.on = on == null ? t.torch.on === false : !!on;
+    App.state.hostUpdateTokens([t]); // reenvia o token (ícone aceso/apagado) e recalcula a névoa
+  }
+  // controles deslizantes: a névoa e a rede são atualizadas no máximo ~12×/s, sem redesenhar o painel (senão o arraste do slider se perde)
+  torchLive(t) {
+    App.render?.dirty();
+    if (this._torchT) return;
+    this._torchT = setTimeout(() => { this._torchT = null; App.state.markDirty(); App.fog?.invalidate(); }, 80);
+  }
+  drawTorchControls(box, t) {
+    t.torch = newTorch(t.torch);
+    const T = t.torch;
+    const mk = (label, key, min, max) => {
+      const val = el('span', { class: 'hint w40' }, Math.round(T[key] * 100) + '%');
+      const r = el('input', { type: 'range', min, max, step: 5, value: Math.round(T[key] * 100), class: 'grow', 'aria-label': label });
+      r.addEventListener('input', () => { T[key] = +r.value / 100; val.textContent = r.value + '%'; this.torchLive(t); });
+      return el('div', { class: 'tk-row' }, el('span', { class: 'hint tk-lab' }, label), r, val);
+    };
+    box.appendChild(el('div', { class: 'col tk-ctl' },
+      el('button', { class: `btn small ${T.on === false ? '' : 'primary'}`, onclick: () => this.toggleTorch(t) }, svgIcon('flame', 14), T.on === false ? ' Apagada — acender' : ' Acesa — apagar'),
+      mk('Intensidade', 'intensity', 10, 100),
+      mk('Oscilação', 'flicker', 0, 100)));
+  }
+  // ---------- emissor de som ----------
+  toggleEmitter(t, on) {
+    t.emitOn = on == null ? t.emitOn === false : !!on;
+    if (t.emitOn) delete t.emitOn; // ligado é o padrão: não polui o .vtt.zip
+    else t.emitOn = false;
+    App.state.hostUpdateTokens([t]);
+    App.spatial?.autoSync?.(true);
+  }
+  drawEmitterControls(box, t) {
+    const snd = (t.sounds || []).map((s, i) => ({ s, i })).filter(x => x.s.hash);
+    const playing = (i) => [...(App.spatial?.active.values() || [])].some(x => x.tokenId === t.id && x.slot === i);
+    box.appendChild(el('div', { class: 'col tk-ctl' },
+      el('button', { class: `btn small ${t.emitOn === false ? '' : 'primary'}`, onclick: () => { this.toggleEmitter(t); } }, svgIcon('music', 14), t.emitOn === false ? ' Desligado — ligar' : ' Ligado — desligar'),
+      snd.length ? el('div', { class: 'row wrap' },
+        snd.map(({ s, i }) => el('button', { class: `btn tiny ${playing(i) ? 'primary' : ''}`, title: `${s.name || 'Som ' + (i + 1)}: ${playing(i) ? 'parar' : 'tocar'}`, onclick: () => { if (playing(i)) App.spatial.stopSlot(t.id, i); else App.spatial.play(t, i); this.refreshTokenBars(); } }, `${playing(i) ? '■' : '▶'} ${s.name || (i + 1)}`))) : el('span', { class: 'hint' }, 'Sem sons: edite o token e escolha os arquivos.')));
   }
   drawTokenBar(box, t, b) {
     const pct = clamp((b.current / (b.max || 1)) * 100, 0, 100);

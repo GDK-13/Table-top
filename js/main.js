@@ -163,6 +163,7 @@ class Main {
     App.audio.setAmbientList(App.state.campaign.audio?.ambient || []); // carrega desligado: o mestre religa o que quiser
     App.ui.buildTable();
     App.fog.invalidate(true);
+    setTimeout(() => App.spatial?.autoSync?.(), 800); // emissores de som automáticos da cena ativa começam ao abrir a mesa
     App.session.keepAwake();
     // restaura o tempo da sessão salvo na campanha
     if (typeof App.state.campaign.sessionMs === 'number' && App.state.campaign.sessionMs > 0) {

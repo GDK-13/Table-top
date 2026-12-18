@@ -94,21 +94,38 @@ export class Fog {
     if (sc.fog.scope === 'individual') for (const [, p] of App.state.participants) if (p.playerId) keys.add(p.playerId);
     const stamp = uid('st');
     const cache = new Map();
+    const poly = (tok, R) => { // o polígono de um token/raio é calculado uma vez, mesmo usado em várias chaves
+      const ck = tok.id + '|' + tok.x + '|' + tok.y + '|' + R;
+      let pl = cache.get(ck);
+      if (!pl) { pl = Fog.visPolygon({ x: tok.x, y: tok.y }, segs, R); pl.o = { x: tok.x, y: tok.y }; pl.R = R; cache.set(ck, pl); }
+      return pl;
+    };
     for (const key of keys) {
       const polys = [], dim = [];
-      const poly = (tok, R) => { // o polígono de um token/raio é calculado uma vez, mesmo usado em várias chaves
-        const ck = tok.id + '|' + tok.x + '|' + tok.y + '|' + R;
-        let pl = cache.get(ck);
-        if (!pl) { pl = Fog.visPolygon({ x: tok.x, y: tok.y }, segs, R); pl.o = { x: tok.x, y: tok.y }; pl.R = R; cache.set(ck, pl); }
-        return pl;
-      };
       for (const tok of this.visionTokens(key)) {
         polys.push(poly(tok, tok.vision * sc.grid.size));
         if (tok.visionDim > 0) dim.push(poly(tok, (tok.vision + tok.visionDim) * sc.grid.size)); // penumbra: alcance extra com luz fraca
       }
       this.vis.set(key, { polys, dim, stamp });
     }
+    // tochas acesas: luz da cena, igual para todos os jogadores (compartilhada ou individual), cortada pelas paredes
+    const lights = [];
+    for (const tok of sc.tokens) {
+      const T = tok.type === 'torch' ? tok.torch : null;
+      if (!T || T.on === false) continue;
+      const R = Math.max(0, +T.radius || 0) * sc.grid.size, D = Math.max(0, +T.dim || 0) * sc.grid.size;
+      if (R <= 0 && D <= 0) continue;
+      lights.push({
+        id: tok.id, x: tok.x, y: tok.y, R, D,
+        c: T.color || '#ff9a3c', i: clamp(+T.intensity || 1, 0.1, 1), f: clamp(+T.flicker || 0, 0, 1),
+        poly: R > 0 ? poly(tok, R) : null,
+        dpoly: D > 0 ? poly(tok, R + D) : null,
+      });
+    }
+    this.lights = lights;
   }
+  // luzes atuais da cena (mestre): usadas pelo desenho do brilho da tocha
+  lightsNow() { if (!App.state.isHost) return []; this.computeVis(); return this.lights || []; }
 
   // ---------- máscaras ----------
   ensureCanvases() {
@@ -175,6 +192,7 @@ export class Fog {
     const inside = (poly) => (!poly.o || Math.hypot(x - poly.o.x, y - poly.o.y) <= poly.R) && pointInPoly({ x, y }, poly);
     for (const poly of v.polys) if (inside(poly)) return true;
     for (const poly of v.dim || []) if (inside(poly)) return true; // na penumbra ainda se vê (com luz fraca)
+    for (const L of this.lights || []) if ((L.poly && inside(L.poly)) || (L.dpoly && inside(L.dpoly))) return true; // iluminado por tocha
     return false;
   }
   // ponto revelado à mão pelo mestre (revelar/cobrir); não há memória do que o jogador já viu
@@ -191,7 +209,9 @@ export class Fog {
     this.computeVis(); // os chamadores que precisam de força chamam computeVis(true) antes
     const sc = this.scene();
     const v = this.vis.get(this.scopeKey(part)) || { polys: [] };
-    return { mode: sc.fog.mode, scope: sc.fog.scope, soft: sc.fog.soft !== false, polys: v.polys, dim: v.dim || [], painted: sc.fog.painted || [], seq: App.state.nextSeq() };
+    return { mode: sc.fog.mode, scope: sc.fog.scope, soft: sc.fog.soft !== false, polys: v.polys, dim: v.dim || [],
+      lights: (this.lights || []).map(L => ({ id: L.id, x: Math.round(L.x), y: Math.round(L.y), R: Math.round(L.R), D: Math.round(L.D), c: L.c, i: L.i, f: L.f, poly: L.poly, dpoly: L.dpoly })),
+      painted: sc.fog.painted || [], seq: App.state.nextSeq() };
   }
 
   sendFogUpdates(force = false, throttled = false) {
@@ -246,7 +266,7 @@ export class Fog {
     if (cached && cached.stamp === stamp) return cached.canvas;
     const c = cached?.canvas && cached.canvas.width === this.maskW && cached.canvas.height === this.maskH ? cached.canvas : mkCanvas(this.maskW, this.maskH);
     const painted = draft ? [...(sc.fog.painted || []), draft] : (sc.fog.painted || []); // a pincelada em curso aparece na hora (só no mestre)
-    composeFog(c, this.scale, { painted, bright: v.polys, dim: v.dim, auto: sc.fog.mode === 'auto' || sc.fog.mode === 'mixed', soft: softPx(sc.grid.size, this.scale, sc.fog.soft) });
+    composeFog(c, this.scale, { painted, bright: v.polys, dim: v.dim, lights: this.lights, auto: sc.fog.mode === 'auto' || sc.fog.mode === 'mixed', soft: softPx(sc.grid.size, this.scale, sc.fog.soft) });
     this._localCache.set(key, { canvas: c, stamp });
     return c;
   }
@@ -283,7 +303,7 @@ export class Fog {
     }
     c._hasFrame = true;
     composeFog(c, s, {
-      painted: fog.painted || [], bright: fog.polys || [], dim: fog.dim || [],
+      painted: fog.painted || [], bright: fog.polys || [], dim: fog.dim || [], lights: fog.lights || [],
       auto: fog.mode === 'auto' || fog.mode === 'mixed',
       soft: softPx(App.state.view.grid?.size || 100, s, fog.soft),
     });
@@ -369,6 +389,18 @@ export function composeFog(c, s, o) {
   if (o.auto) {
     if (o.dim?.length) eraseWith((l) => { for (const poly of o.dim) { polyPath(l, poly, s); l.fill(); } }, soft, DIM_CLEAR);
     if (o.bright?.length) eraseWith((l) => { for (const poly of o.bright) { polyPath(l, poly, s); l.fill(); } }, soft, 1);
+    // tochas: a intensidade (10–100%) define quanto da névoa cada luz limpa; luzes de mesma intensidade compartilham a passada
+    const byI = new Map();
+    for (const L of o.lights || []) {
+      const a = Math.round(Math.min(1, Math.max(0.1, L.i || 1)) * 20) / 20;
+      if (!byI.has(a)) byI.set(a, { dim: [], bright: [] });
+      if (L.dpoly) byI.get(a).dim.push(L.dpoly);
+      if (L.poly) byI.get(a).bright.push(L.poly);
+    }
+    for (const [a, g] of byI) {
+      if (g.dim.length) eraseWith((l) => { for (const poly of g.dim) { polyPath(l, poly, s); l.fill(); } }, soft, DIM_CLEAR * a);
+      if (g.bright.length) eraseWith((l) => { for (const poly of g.bright) { polyPath(l, poly, s); l.fill(); } }, soft, a);
+    }
   }
   return c;
 }

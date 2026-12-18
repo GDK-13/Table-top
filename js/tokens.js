@@ -11,6 +11,20 @@ export const CONDITIONS = [
 ];
 // campanhas antigas gravaram emoji no campo icon; o desenho no canvas cai no texto quando o nome não existe
 
+// ---------- tocha (token de luz) ----------
+// token.type === 'torch' + token.torch = { on, radius, dim, intensity, flicker, color }
+//   radius/dim em células (luz plena / penumbra); intensity 0.1–1 (brilho e quanto da névoa é limpa); flicker 0–1 (oscilação do fogo)
+export const TORCH_DEFAULTS = { on: true, radius: 4, dim: 3, intensity: 1, flicker: 0.5, color: '#ff9a3c' };
+const nonNeg = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 ? n : d; };
+export const newTorch = (p = {}) => ({
+  on: p.on !== false,
+  radius: nonNeg(p.radius, TORCH_DEFAULTS.radius),
+  dim: nonNeg(p.dim, TORCH_DEFAULTS.dim),
+  intensity: Math.min(1, Math.max(0.1, nonNeg(p.intensity, TORCH_DEFAULTS.intensity))),
+  flicker: Math.min(1, nonNeg(p.flicker, TORCH_DEFAULTS.flicker)),
+  color: /^#[0-9a-f]{6}$/i.test(String(p.color || '')) ? p.color : TORCH_DEFAULTS.color,
+});
+
 export function newToken(x, y, proto = {}) {
   return {
     id: uid('tok'), name: proto.name || 'Token', nameVisible: proto.nameVisible !== false,
@@ -23,6 +37,8 @@ export function newToken(x, y, proto = {}) {
     sounds: proto.sounds ? deepClone(proto.sounds) : [],
     bars: proto.bars ? deepClone(proto.bars) : [], // barras de token: só o mestre vê
     type: proto.type || 'normal', locked: false,
+    ...(proto.type === 'torch' ? { torch: newTorch(proto.torch) } : {}),
+    ...(proto.emitOn === false ? { emitOn: false } : {}), // emissor de som desligado (padrão: ligado)
   };
 }
 
@@ -52,6 +68,8 @@ export class Tokens {
       // o token da biblioteca leva o resto do modelo (sons, auras, barras…); donos nunca
       nameVisible: item.nameVisible !== false, visibility: item.visibility || 'visible', arrow: !!item.arrow, rotation: item.rotation || 0, type: item.type || 'normal',
       conditions: deepClone(item.conditions || []), auras: deepClone(item.auras || []), sounds: deepClone(item.sounds || []), bars: deepClone(item.bars || []) };
+    if (it.type === 'torch') it.torch = newTorch(item.torch);
+    if (item.emitOn === false) it.emitOn = false;
     lib.items.push(it); App.state.markDirty(); return it;
   }
   libDeleteItem(id) { const lib = App.state.campaign.tokenLib; lib.items = lib.items.filter(i => i.id !== id); App.state.markDirty(); }

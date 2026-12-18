@@ -1,5 +1,6 @@
 // state.js — estado da campanha (mestre) e visão filtrada (jogador), mensagens, permissões
 import { App, uid, uuid4, deepClone, now, rndColor, COLORS8 } from './util.js';
+import { newTorch } from './tokens.js';
 
 // a parede é a própria borda do polígono de visão: sonda também 3 px ao redor do ponto
 const WALL_PROBES = [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]];
@@ -45,6 +46,9 @@ export class State {
     if (!Array.isArray(this.campaign.scenes) || !this.campaign.scenes.length) this.campaign.scenes = [newScene('Cena 1')];
     if (!Array.isArray(this.campaign.players)) this.campaign.players = [];
     for (const s of this.campaign.scenes) if (s.fog) delete s.fog.explored; // campanhas antigas: a memória de exploração saiu
+    // .vtt.zip antigos não têm tochas; um token 'torch' sem parâmetros (ou com valores fora da faixa) ganha os padrões
+    for (const s of this.campaign.scenes) for (const t of s.tokens || []) if (t.type === 'torch') t.torch = newTorch(t.torch);
+    for (const it of this.campaign.tokenLib?.items || []) if (it.type === 'torch') it.torch = newTorch(it.torch);
     // normaliza jogadores de campanhas importadas/antigas (evita travar o join)
     for (const p of this.campaign.players) {
       if (!Array.isArray(p.linkIds)) p.linkIds = [];
@@ -557,6 +561,7 @@ export class State {
       this.sendSnapshot(connId);
     }
     App.spatial?.onSceneChange();
+    App.spatial?.autoSync?.(); // emissores automáticos da cena nova começam sozinhos
     App.audio?.onSceneChange();
     App.ui?.refreshScenes();
   }
@@ -565,7 +570,7 @@ export class State {
   initClient() {
     this.view = {
       roomName: '', sceneId: null, mapAsset: null, mapW: 0, mapH: 0, grid: emptyGrid(), wallStyle: 'lines',
-      tokens: new Map(), walls: [], fog: { polys: [], mask: null, seq: 0 },
+      tokens: new Map(), walls: [], fog: { polys: [], mask: null, seq: 0, lights: [] },
       players: [], ownPlayerId: null, clock: null, initiative: null, audio: null,
       handout: null, breakActive: false, prepared: new Map(), blockMove: true,
     };

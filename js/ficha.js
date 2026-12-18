@@ -7,6 +7,7 @@
 import { App, el, uid } from './util.js';
 import { svgIcon } from './icons.js';
 import { sanitizeSheet } from './state.js';
+import { rollStats } from './dice.js';
 
 // rolagem pedida pela ficha (ex.: "d8+d6 Acrobacia") vai pelo mesmo caminho do chat de dados
 const rollFromSheet = (m) => {
@@ -46,6 +47,29 @@ export class Ficha {
     this._ov = ov; this._frame = frame; this._onMsg = fn; this._helloEmpty = false;
   }
   _post(m) { try { this._frame?.contentWindow?.postMessage(m, '*'); } catch (e) {} }
+  isOpen() { return !!(this._ov && this._ov.isConnected); }
+
+  // resultado de dado por cima da ficha: o painel da ficha cobre o histórico e o popup da mesa,
+  // então quem rola pela ficha precisa ver o resultado aqui (total + dado mais alto e mais baixo)
+  onRoll(r) {
+    const modal = this._ov?.querySelector('.ficha-modal');
+    if (!modal || !r) return;
+    let stack = modal.querySelector('.ficha-rolls');
+    if (!stack) { stack = el('div', { class: 'ficha-rolls', 'aria-live': 'polite' }); modal.appendChild(stack); }
+    const st = rollStats(r);
+    const dice = (r.detail || []).filter(p => p.kind === 'dice').map(p => p.rolls.map(x => el('span', { class: `fr-die ${x.kept ? '' : 'drop'}` }, String(x.v))));
+    const card = el('div', { class: `ficha-roll ${r.nat20 ? 'nat20' : ''} ${r.nat1 ? 'nat1' : ''}` },
+      el('div', { class: 'fr-who' }, `${r.roller}${r.label ? ' — ' + r.label : ''}`, el('span', { class: 'fr-expr' }, r.expr)),
+      el('div', { class: 'fr-main' },
+        el('div', { class: 'fr-total' }, String(r.total)),
+        st && st.n > 1 ? el('div', { class: 'fr-hilo' },
+          el('div', { class: 'fr-hi' }, el('small', {}, 'alto'), String(st.hi)),
+          el('div', { class: 'fr-lo' }, el('small', {}, 'baixo'), String(st.lo))) : null),
+      dice.length ? el('div', { class: 'fr-dice' }, dice.flat()) : null);
+    stack.prepend(card);
+    while (stack.children.length > 3) stack.lastChild.remove();
+    setTimeout(() => { card.classList.add('out'); setTimeout(() => card.remove(), 400); }, 7000);
+  }
   close() {
     if (this._onMsg) window.removeEventListener('message', this._onMsg);
     this._ov?.remove();

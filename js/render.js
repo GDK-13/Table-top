@@ -68,14 +68,14 @@ export class Render {
         return {
           tokens: st.tokensFor(part), walls: st.wallsFor(part),
           fogCanvas: () => App.fog.localFogCanvas(part ? App.fog.scopeKey(part) : 'gmview'),
-          gmView: true, opaqueFog: true, scene: st.scene(),
+          gmView: true, opaqueFog: true, scene: st.scene(), lights: App.fog.lightsNow(),
         };
       }
-      return { tokens: st.scene().tokens, walls: st.scene().walls, fogCanvas: () => App.fog.localFogCanvas('gmview'), gmView: true, opaqueFog: false, scene: st.scene() };
+      return { tokens: st.scene().tokens, walls: st.scene().walls, fogCanvas: () => App.fog.localFogCanvas('gmview'), gmView: true, opaqueFog: false, scene: st.scene(), lights: App.fog.lightsNow() };
     }
     return {
       tokens: [...st.view.tokens.values()], walls: st.view.walls,
-      fogCanvas: () => App.fog.clientFogFrame(), gmView: false, opaqueFog: true, scene: null,
+      fogCanvas: () => App.fog.clientFogFrame(), gmView: false, opaqueFog: true, scene: null, lights: st.view.fog?.lights || [],
     };
   }
 
@@ -104,6 +104,10 @@ export class Render {
       const nowT = performance.now();
       this._anim = this._anim.filter(a => nowT - a.t0 < a.dur);
       anim = true;
+    }
+    if (this._glowActive) { // fogo tremulando: ~30 quadros/s enquanto houver tocha acesa com oscilação
+      const nowG = performance.now();
+      if (nowG - (this._lastGlow || 0) >= 33) { this._lastGlow = nowG; anim = true; }
     }
     if (this._dirty || anim) { this._dirty = false; this._draw(); }
   }
@@ -147,6 +151,9 @@ export class Render {
 
     // 4) tokens
     for (const t of d.tokens) this._drawToken(ctx, t, grid, d.gmView);
+
+    // 4b) brilho das tochas (fogo); a névoa por cima mantém escuro o que ninguém ilumina
+    this._drawLights(ctx, d.lights || [], grid);
 
     // 5) paredes/portas
     this._drawWalls(ctx, d.walls, grid, d.gmView);
@@ -245,6 +252,47 @@ export class Render {
     }
   }
 
+  // brilho de fogo: gradiente radial quente, recortado pelo polígono de luz (não atravessa paredes),
+  // com tremulação suave por tocha (fase própria) — a intensidade e a oscilação vêm de cada tocha
+  _drawLights(ctx, lights, grid) {
+    let anim = false;
+    const tt = performance.now() / 1000;
+    for (const L of lights) {
+      const poly = L.dpoly || L.poly;
+      const Rt = (L.R || 0) + (L.D || 0);
+      if (!poly || Rt <= 0 || (L.i || 0) <= 0) continue;
+      const f = L.f || 0;
+      if (f > 0) anim = true;
+      const ph = phaseOf(L.id);
+      // três ondas de frequências diferentes + um "estalo" ocasional = chama irregular, sem parecer um pulso regular
+      const n = 0.5 * Math.sin(tt * 6.3 + ph) + 0.3 * Math.sin(tt * 11.7 + ph * 1.7) + 0.2 * Math.sin(tt * 19.3 + ph * 2.9);
+      const pop = Math.pow(Math.max(0, Math.sin(tt * 2.3 + ph * 3.1)), 12) * 0.5;
+      const k = 1 + f * (0.07 * n + 0.03 * pop);           // raio do brilho
+      const a = Math.min(1.4, L.i * (1 + f * (0.30 * n + 0.18 * pop))); // brilho
+      const [r, g, b] = hexRgb(L.c);
+      ctx.save();
+      ctx.beginPath(); poly.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.clip();
+      ctx.globalCompositeOperation = 'screen';
+      const R = Rt * k;
+      const gr = ctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, R);
+      gr.addColorStop(0, `rgba(${r},${g},${b},${0.50 * a})`);
+      gr.addColorStop(0.30, `rgba(${r},${g},${b},${0.30 * a})`);
+      gr.addColorStop(0.65, `rgba(${r},${Math.round(g * 0.8)},${Math.round(b * 0.6)},${0.12 * a})`);
+      gr.addColorStop(1, `rgba(${r},${Math.round(g * 0.8)},${Math.round(b * 0.6)},0)`);
+      ctx.fillStyle = gr;
+      ctx.beginPath(); ctx.arc(L.x, L.y, R, 0, Math.PI * 2); ctx.fill();
+      // miolo mais claro e amarelado, o que dá a sensação de chama
+      const core = Math.max(grid.size * 0.9, (L.R || Rt) * 0.28) * (1 + f * 0.12 * n);
+      const g2 = ctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, core);
+      g2.addColorStop(0, `rgba(255,236,170,${0.55 * Math.min(1, a)})`);
+      g2.addColorStop(1, 'rgba(255,200,110,0)');
+      ctx.fillStyle = g2;
+      ctx.beginPath(); ctx.arc(L.x, L.y, core, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    this._glowActive = anim;
+  }
+
   _drawToken(ctx, t, grid, gmView) {
     const p = this.tokenPos(t);
     const size = (t.size || 1) * grid.size;
@@ -263,10 +311,14 @@ export class Render {
       ctx.restore();
     } else {
       ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.fillStyle = t.type === 'source' ? 'rgba(52,152,219,0.35)' : '#3d4468';
+      ctx.fillStyle = t.type === 'source' ? 'rgba(52,152,219,0.35)' : t.type === 'torch' ? '#2a1d14' : '#3d4468';
       ctx.fill();
       if (t.type === 'source') {
-        drawIcon(ctx, 'music', 0, 0, Math.max(16, r * 1.15), { color: '#7cb3e9', stroke: 2.2 });
+        const off = t.emitOn === false;
+        drawIcon(ctx, 'music', 0, 0, Math.max(16, r * 1.15), { color: off ? '#5d6a80' : '#7cb3e9', stroke: 2.2, alpha: off ? 0.6 : 1 });
+      } else if (t.type === 'torch') {
+        const lit = t.torch?.on !== false;
+        drawIcon(ctx, 'flame', 0, 0, Math.max(16, r * 1.25), { color: lit ? (t.torch?.color || '#ff9a3c') : '#6f6358', stroke: 2.2, alpha: lit ? 1 : 0.7 });
       }
     }
     // borda: cor do dono
@@ -440,6 +492,10 @@ export class Render {
     App.input?.onOverlay?.(ctx);
   }
 }
+
+// fase estável por tocha (para as chamas não tremerem em uníssono)
+function phaseOf(id) { let h = 0; for (let i = 0; i < String(id).length; i++) h = (h * 31 + String(id).charCodeAt(i)) >>> 0; return (h % 6283) / 1000; }
+function hexRgb(c) { const m = /^#?([0-9a-f]{6})$/i.exec(String(c || '')); const v = m ? parseInt(m[1], 16) : 0xff9a3c; return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; }
 
 function wallStyle(w, isGmFull) {
   if (!isGmFull) return { color: 'rgba(200,210,235,0.5)', width: 2 };

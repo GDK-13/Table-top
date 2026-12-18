@@ -132,6 +132,15 @@ export function rollAst({ ast, label }) {
   return { total, parts, label };
 }
 
+// maior e menor valor entre os dados que contam na rolagem (descartados por kh/kl/dh/dl não entram).
+// Calculado a partir do detalhe, então funciona também em rolagens de versões antigas/históricos importados.
+export function rollStats(roll) {
+  const vals = [];
+  for (const p of roll?.detail || []) if (p.kind === 'dice') for (const x of p.rolls || []) if (x.kept) vals.push(x.v);
+  if (!vals.length) return null;
+  return { hi: Math.max(...vals), lo: Math.min(...vals), n: vals.length, vals };
+}
+
 export class Dice {
   constructor() {
     try { this.animEnabled = (localStorage.getItem('diceAnim') ?? '1') === '1'; }
@@ -167,7 +176,8 @@ export class Dice {
     const lines = App.state.rolls.map(r => {
       const vis = { public: 'pública', gm: 'privada (mestre)', secret: 'secreta (mestre)', self: 'pessoal' }[r.vis] || r.vis;
       const dice = r.detail.filter(p => p.kind === 'dice').map(p => `[${p.rolls.map(x => x.v + (x.kept ? '' : '~')).join(', ')}]`).join(' ');
-      return `${new Date(r.t).toLocaleTimeString('pt-BR')} | ${r.roller} | ${r.expr} ${dice} = ${r.total}${r.label ? ` (${r.label})` : ''} | ${vis}`;
+      const st = rollStats(r), hl = st && st.n > 1 ? ` | alto ${st.hi} / baixo ${st.lo}` : '';
+      return `${new Date(r.t).toLocaleTimeString('pt-BR')} | ${r.roller} | ${r.expr} ${dice} = ${r.total}${hl}${r.label ? ` (${r.label})` : ''} | ${vis}`;
     });
     const blob = new Blob(['Histórico de rolagens — exportado do VTT\n\n' + lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const a = document.createElement('a');

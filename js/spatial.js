@@ -30,16 +30,17 @@ export class Spatial {
   cell() { return this.scene()?.grid.size || 100; }
 
   // ================= MESTRE =================
-  play(token, soundIdx) {
+  play(token, soundIdx, opts = {}) {
     const s = token.sounds?.[soundIdx];
     if (!s || !s.hash) return null;
-    const inst = { id: uid('snd'), tokenId: token.id, hash: s.hash, vol: s.volume ?? 1, range: s.range ?? 12, loop: !!s.loop, spatial: s.spatial !== false, throughWalls: !!s.throughWalls, pos: { x: token.x, y: token.y } };
+    const inst = { id: uid('snd'), tokenId: token.id, hash: s.hash, vol: s.volume ?? 1, range: s.range ?? 12, loop: !!s.loop, spatial: s.spatial !== false, throughWalls: !!s.throughWalls, pos: { x: token.x, y: token.y },
+      slot: soundIdx, autoKey: opts.autoKey || null, autoSig: opts.autoSig || null, repeat: s.repeat || null };
     this.active.set(inst.id, inst);
     this._dirty = true;
     this.gmLocalPlay(inst);
     this.recalcAll(true);
     if (this._gmListening) this._buildGmListen([inst]);
-    if (!inst.loop) { inst._timeout = setTimeout(() => this.stop(inst.id), 60000); this._scheduleEnd(inst); } // reserva de 60 s até saber a duração real
+    if (!inst.loop) { inst._timeout = setTimeout(() => this.stop(inst.id, 'end'), 60000); this._scheduleEnd(inst); } // reserva de 60 s até saber a duração real
     return inst;
   }
 
@@ -128,14 +129,16 @@ export class Spatial {
         const buf = await ctx.decodeAudioData(await rec.blob.arrayBuffer());
         d = buf.duration; this._dur.set(inst.hash, d);
       }
-      if (this.active.has(inst.id)) { clearTimeout(inst._timeout); inst._timeout = setTimeout(() => this.stop(inst.id), d * 1000 + 400); }
+      if (this.active.has(inst.id)) { clearTimeout(inst._timeout); inst._timeout = setTimeout(() => this.stop(inst.id, 'end'), d * 1000 + 400); }
     } catch (e) {}
   }
-  stop(instId) {
+  // why: 'manual' (padrão: o mestre parou), 'end' (terminou sozinho), 'auto' (a sincronização do emissor trocou/desligou)
+  stop(instId, why = 'manual') {
     const inst = this.active.get(instId);
     if (!inst) return;
     this.active.delete(instId);
     clearTimeout(inst._timeout);
+    if (inst.autoKey && why !== 'auto') this._autoAfterStop(inst, why);
     this.gmLocalStop(instId);
     this._stopGmListen(instId);
     for (const [connId, part] of App.state.participants) {
@@ -146,8 +149,51 @@ export class Spatial {
     App.ui?.refreshAudibility();
   }
   stopToken(tokenId) { for (const [id, i] of this.active) if (i.tokenId === tokenId) this.stop(id); }
+  stopSlot(tokenId, slot) { for (const [id, i] of this.active) if (i.tokenId === tokenId && i.slot === slot) this.stop(id); }
+
+  // ---------- emissores automáticos ----------
+  // som com "automático" marcado (em qualquer token; o tipo Emissor de som é só o caso típico) toca sozinho:
+  //   com loop → constante; sem loop → uma vez, ou repetindo a cada min–max s (sorteado) se "repetir" estiver preenchido.
+  // O token ligado/desligado é token.emitOn (padrão ligado). Parar à mão um som automático o mantém parado até desligar/ligar o emissor.
+  _autoKey(tok, i) { return tok.id + ':' + i; }
+  _autoSig(s) { return [s.hash, s.volume ?? 1, s.range ?? 12, !!s.loop, s.spatial !== false, !!s.throughWalls, s.repeat ? s.repeat.min + '-' + s.repeat.max : ''].join('|'); }
+  autoSyncSoon() { if (!this.isHost) return; clearTimeout(this._autoSoon); this._autoSoon = setTimeout(() => this.autoSync(), 250); }
+  autoSync() {
+    if (!this.isHost || !App.net) return;
+    const sc = this.scene(); if (!sc) return;
+    const timers = (this._autoTimers ||= new Map()), done = (this._autoDone ||= new Map());
+    const want = new Map();
+    for (const tok of sc.tokens) {
+      if (tok.emitOn === false) continue;
+      (tok.sounds || []).forEach((s, i) => { if (s && s.auto && s.hash) want.set(this._autoKey(tok, i), { tok, i, sig: this._autoSig(s) }); });
+    }
+    // para o que saiu da lista (token apagado, emissor desligado, som removido) ou mudou de parâmetros (será recriado abaixo)
+    for (const [id, inst] of [...this.active]) {
+      if (!inst.autoKey) continue;
+      const w = want.get(inst.autoKey);
+      if (!w || w.sig !== inst.autoSig) this.stop(id, 'auto');
+    }
+    for (const [k, tm] of [...timers]) { const w = want.get(k); if (!w || w.sig !== tm.sig) { clearTimeout(tm.h); timers.delete(k); } }
+    for (const [k, sig] of [...done]) { const w = want.get(k); if (!w || w.sig !== sig) done.delete(k); }
+    const running = new Set([...this.active.values()].map(x => x.autoKey).filter(Boolean));
+    for (const [key, w] of want) {
+      if (running.has(key) || timers.has(key) || done.has(key)) continue;
+      this.play(w.tok, w.i, { autoKey: key, autoSig: w.sig });
+    }
+  }
+  _autoAfterStop(inst, why) {
+    const timers = (this._autoTimers ||= new Map()), done = (this._autoDone ||= new Map());
+    if (why === 'end' && inst.repeat && inst.repeat.min > 0) { // sorteia o intervalo até a próxima
+      const mn = inst.repeat.min, mx = Math.max(mn, inst.repeat.max || mn);
+      const delay = (mn + Math.random() * (mx - mn)) * 1000;
+      clearTimeout(timers.get(inst.autoKey)?.h);
+      timers.set(inst.autoKey, { sig: inst.autoSig, h: setTimeout(() => { timers.delete(inst.autoKey); this.autoSync(); }, delay) });
+    } else done.set(inst.autoKey, inst.autoSig); // tocou até o fim (uma vez) ou foi parado à mão: não recomeça sozinho
+  }
   stopAll() { for (const id of [...this.active.keys()]) this.stop(id); }
   onSceneChange() { // para tudo ao trocar a cena (inclusive o áudio local do mestre)
+    for (const tm of this._autoTimers?.values() || []) clearTimeout(tm.h);
+    this._autoTimers?.clear(); this._autoDone?.clear();
     for (const [connId, part] of App.state.participants) if (part.role !== 'gm') App.net.send(connId, { k: 'sound.stop', id: '*' });
     for (const [id, inst] of this.active) { clearTimeout(inst._timeout); this.gmLocalStop(id); this._stopGmListen(id); }
     this.active.clear();
@@ -298,7 +344,7 @@ export class Spatial {
     App.ui?.refreshAudibility();
     App.render?.dirty();
   }
-  touch() { this._dirty = true; } // algo mudou (token/porta/parede)
+  touch() { this._dirty = true; this.autoSyncSoon(); } // algo mudou (token/porta/parede)
   setPaused(p) { // intervalo com "pausar música" ligado: silencia os sons de token
     this._paused = !!p;
     for (const [, c] of this._gmLocal || []) { try { c.gain.gain.value = p ? 0 : c.base; } catch (e) {} }

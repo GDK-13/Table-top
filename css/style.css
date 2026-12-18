@@ -176,7 +176,8 @@ input[type="range"] { flex: 1; accent-color: var(--accent); min-height: 30px; }
 .roll-expr { color: var(--muted); font-size: 0.8rem; word-break: break-all; }
 .roll-row.nat20 strong { color: var(--warn); }
 .roll-row.nat1 strong { color: var(--err); }
-.dice-pop { position: fixed; left: 50%; top: 30%; transform: translateX(-50%); z-index: 250; pointer-events: none; animation: dicein 1.25s forwards; }
+.dice-pop { position: fixed; left: 50%; top: 30%; transform: translateX(-50%); z-index: 400; pointer-events: none; animation: dicein 1.9s forwards; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.dice-who { font-size: .85rem; font-weight: 600; color: var(--txt); background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px; }
 .dice-num { font-size: 3.4rem; font-weight: 800; color: var(--txt); background: var(--panel); border: 2px solid var(--accent); border-radius: 16px; padding: 10px 30px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
 @keyframes dicein { 0% { transform: translateX(-50%) translateY(30px) rotate(-20deg) scale(.6); opacity: 0; } 15% { opacity: 1; } 80% { transform: translateX(-50%) translateY(-10px) rotate(3deg) scale(1.05); opacity: 1; } 100% { transform: translateX(-50%) translateY(-30px); opacity: 0; } }
 .die { font-variant-numeric: tabular-nums; }
@@ -630,3 +631,37 @@ input[type=range] { accent-color: var(--accent); }
 /* opções da ferramenta continuam compactas, para não cobrir as abas no celular */
 .subtools .btn, .subtools .inp { min-height: 30px; }
 .subtools .row + .row, .subtools .row + .btn, .subtools .btn + .row { margin-top: 0; }
+
+/* ---------- alto / baixo nos dados ---------- */
+.hilo { display: inline-flex; gap: 8px; font-size: .78rem; font-weight: 600; white-space: nowrap; }
+.hilo .hl-hi { color: #6fd08c; }
+.hilo .hl-lo { color: #e8805f; }
+.hilo.big { font-size: 1.05rem; gap: 14px; background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); border-radius: 999px; padding: 4px 16px; }
+
+/* resultado de dado por cima da ficha */
+.ficha-modal { position: relative; }
+.ficha-rolls { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; width: min(420px, 92%); }
+.ficha-roll { width: 100%; background: color-mix(in srgb, var(--panel) 96%, transparent); border: 2px solid var(--accent); border-radius: 14px; padding: 10px 14px; box-shadow: 0 12px 40px rgba(0,0,0,.65); animation: frin .25s ease-out; transition: opacity .4s, transform .4s; backdrop-filter: blur(6px); }
+.ficha-roll.out { opacity: 0; transform: translateY(-8px); }
+.ficha-roll.nat20 { border-color: var(--warn); }
+.ficha-roll.nat1 { border-color: var(--err); }
+.ficha-roll .fr-who { font-size: .82rem; font-weight: 600; display: flex; justify-content: space-between; gap: 10px; color: var(--txt); }
+.ficha-roll .fr-expr { color: var(--muted); font-weight: 400; font-family: ui-monospace, monospace; }
+.ficha-roll .fr-main { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 2px; }
+.ficha-roll .fr-total { font-size: 3rem; line-height: 1.05; font-weight: 800; color: var(--txt); }
+.ficha-roll .fr-hilo { display: flex; gap: 10px; }
+.ficha-roll .fr-hi, .ficha-roll .fr-lo { display: flex; flex-direction: column; align-items: center; min-width: 58px; border-radius: 10px; padding: 4px 10px; font-size: 1.6rem; font-weight: 800; line-height: 1.1; }
+.ficha-roll .fr-hi small, .ficha-roll .fr-lo small { font-size: .62rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.ficha-roll .fr-hi { background: rgba(111,208,140,.14); color: #6fd08c; border: 1px solid rgba(111,208,140,.45); }
+.ficha-roll .fr-lo { background: rgba(232,128,95,.14); color: #e8805f; border: 1px solid rgba(232,128,95,.45); }
+.ficha-roll .fr-dice { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 4px; }
+.ficha-roll .fr-die { font-size: .78rem; font-weight: 700; padding: 1px 7px; border-radius: 6px; background: rgba(255,255,255,.07); }
+.ficha-roll .fr-die.drop { opacity: .4; text-decoration: line-through; }
+@keyframes frin { from { opacity: 0; transform: translateY(-10px) scale(.96); } to { opacity: 1; transform: none; } }
+
+/* ---------- tocha / emissor: controles ao vivo ---------- */
+.hint.w40 { width: 40px; text-align: right; flex: none; }
+#token-bars .tk-ctl { gap: 6px; margin: 4px 0 6px; }
+#token-bars .tk-row { display: flex; align-items: center; gap: 6px; }
+#token-bars .tk-row .tk-lab { width: 72px; flex: none; }
+#token-bars .tk-row input[type=range] { min-width: 0; }
