@@ -592,6 +592,13 @@ export class Input {
       if (k === 'escape') App.tokens.select([]);
       return;
     }
+    if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[0-9]$/.test(e.code) && App.state.isHost && App.audio) { // mesa de som: Shift+1…9 = efeitos, Shift+0 = silêncio total
+      e.preventDefault();
+      if (e.code === 'Digit0') { App.ui.audioPanic(); return; }
+      const sfx = App.audio.sfx[+e.code.slice(5) - 1];
+      if (sfx) App.audio.playSfx(sfx.id); else App.ui.toast(`Sem efeito ${e.code.slice(5)} na mesa de som.`, 'info', 1200);
+      return;
+    }
     if (e.altKey && /^Digit[1-9]$/.test(e.code)) { // marcadores de câmera (e.code: não depende do layout nem do Alt)
       e.preventDefault();
       const mk = App.state.scene().markers[+e.code.slice(5) - 1];

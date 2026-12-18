@@ -90,6 +90,7 @@ class Main {
         App.ui.toast(`Campanha "${camp.name}" importada.`, 'ok');
         if (this.role === 'host' && App.state.scene()) {
           App.spatial?.stopAll?.();
+          if (App.spatial) App.spatial.master = Math.min(1, Math.max(0, camp.settings?.tokenSoundVol ?? 1));
           if (App.audio) { App.audio.tracks = [...(camp.audio?.tracks || [])]; App.audio.sfx = [...(camp.audio?.sfx || [])]; App.audio.current = -1; App.audio.setAmbientList?.(camp.audio?.ambient || []); } // a rádio (e os grupos ambiente) acompanham a campanha importada
           App.fog.resetMasks(); App.ui.buildTable(); App.fog.invalidate(true);
           App.state.broadcastGrid(); // reenvia o estado novo aos jogadores conectados (antes ficavam com a cena antiga)
@@ -152,6 +153,7 @@ class Main {
     App.dice = new Dice();
     App.audio = new AudioEngine(true);
     App.spatial = new Spatial(true);
+    App.spatial.master = Math.min(1, Math.max(0, App.state.campaign.settings?.tokenSoundVol ?? 1));
     App.mic = new MicEngine(); // microfone do mestre (voz em stream própria, dispositivo escolhível — efeitos ficam em apps externos)
     App.audioBridge = new AudioBridge(); // painel de áudio em janela separada
     App.audioBridge.start();

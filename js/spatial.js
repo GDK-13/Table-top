@@ -16,6 +16,8 @@ export class Spatial {
     this.active = new Map();     // instId -> {id, tokenId, hash, vol, range, loop, spatial, throughWalls, pos}
     this._lastCalc = 0;
     this._dirty = true;
+    this.master = 1;             // volume geral dos sons de token (0–1; salvo na campanha)
+    this._breakP = false; this._silencedP = false; // pausa do intervalo / "silenciar tudo" do painel
     this.lastAudit = new Map();  // instId -> Map(connId -> {vol, cutoff, dir, audible})  (painel de audibilidade)
     // cliente
     this.client = new Map();     // instId -> {nodes...}
@@ -53,11 +55,11 @@ export class Spatial {
       const buf = await ctx.decodeAudioData(await rec.blob.arrayBuffer());
       if (!this.active.has(inst.id) || this._gmListening) return; // parado (ou trocou de modo) enquanto decodificava
       const src = ctx.createBufferSource(); src.buffer = buf; src.loop = inst.loop;
-      const gain = ctx.createGain(); gain.gain.value = this._paused ? 0 : inst.vol * 0.7;
+      const gain = ctx.createGain(); gain.gain.value = this._paused ? 0 : this._gmBase(inst);
       src.connect(gain); gain.connect(ctx.destination);
       src.start();
       this._gmLocal = this._gmLocal || new Map();
-      this._gmLocal.set(inst.id, { src, gain, base: inst.vol * 0.7 });
+      this._gmLocal.set(inst.id, { src, gain, base: this._gmBase(inst) });
       src.onended = () => this._gmLocal?.delete(inst.id);
     } catch (e) {}
   }
@@ -91,7 +93,7 @@ export class Spatial {
       const list = insts ? insts.map(i => [i.id, i]) : [...this.active];
       for (const [id, inst] of list) {
         if (this._gmListen.has(id)) continue;
-        const r = part ? this.computeFor(part, inst) : { audible: true, vol: inst.vol, cutoff: 18000, dir: 0 };
+        const r = part ? this.computeFor(part, inst) : { audible: true, vol: Math.min(1, inst.vol * this.master), cutoff: 18000, dir: 0 };
         if (!r?.audible) continue;
         const rec = await App.storage.getAsset(inst.hash); if (!rec) continue;
         const buf = await ctx.decodeAudioData(await rec.blob.arrayBuffer());
@@ -112,7 +114,7 @@ export class Spatial {
     if (!this._gmListening || !this._gmListen) return;
     const part = this._gmListenAs;
     for (const [id, inst] of this.active) {
-      const r = this._paused ? { audible: false } : part ? this.computeFor(part, inst) : { audible: true, vol: inst.vol, cutoff: 18000, dir: 0 };
+      const r = this._paused ? { audible: false } : part ? this.computeFor(part, inst) : { audible: true, vol: Math.min(1, inst.vol * this.master), cutoff: 18000, dir: 0 };
       const c = this._gmListen.get(id);
       if (!c) { if (r?.audible && !this._gmDone.has(id)) this._buildGmListen([inst]); continue; }
       c.gain.gain.value = r?.audible ? r.vol * 0.8 : 0; // inaudível: fica mudo, sem reiniciar o som depois
@@ -156,7 +158,7 @@ export class Spatial {
   //   com loop → constante; sem loop → uma vez, ou repetindo a cada min–max s (sorteado) se "repetir" estiver preenchido.
   // O token ligado/desligado é token.emitOn (padrão ligado). Parar à mão um som automático o mantém parado até desligar/ligar o emissor.
   _autoKey(tok, i) { return tok.id + ':' + i; }
-  _autoSig(s) { return [s.hash, s.volume ?? 1, s.range ?? 12, !!s.loop, s.spatial !== false, !!s.throughWalls, s.repeat ? s.repeat.min + '-' + s.repeat.max : ''].join('|'); }
+  _autoSig(s) { return [s.hash, !!s.loop, s.spatial !== false, !!s.throughWalls, s.repeat ? s.repeat.min + '-' + s.repeat.max : ''].join('|'); }
   autoSyncSoon() { if (!this.isHost) return; clearTimeout(this._autoSoon); this._autoSoon = setTimeout(() => this.autoSync(), 250); }
   autoSync() {
     if (!this.isHost || !App.net) return;
@@ -171,8 +173,11 @@ export class Spatial {
     for (const [id, inst] of [...this.active]) {
       if (!inst.autoKey) continue;
       const w = want.get(inst.autoKey);
-      if (!w || w.sig !== inst.autoSig) this.stop(id, 'auto');
+      if (!w || w.sig !== inst.autoSig) { this.stop(id, 'auto'); continue; }
+      // volume e alcance mudam ao vivo, sem reiniciar o som
+      const s = w.tok.sounds[w.i]; inst.vol = s.volume ?? 1; inst.range = s.range ?? 12;
     }
+    this._refreshGmGain();
     for (const [k, tm] of [...timers]) { const w = want.get(k); if (!w || w.sig !== tm.sig) { clearTimeout(tm.h); timers.delete(k); } }
     for (const [k, sig] of [...done]) { const w = want.get(k); if (!w || w.sig !== sig) done.delete(k); }
     const running = new Set([...this.active.values()].map(x => x.autoKey).filter(Boolean));
@@ -301,7 +306,8 @@ export class Spatial {
     if (best.volDb < DB_FLOOR || direct.dCells > range && best.dCells > range) return { audible: false, volDb: best.volDb };
     // opção da cena: a frente do ouvinte segue a rotação do token (padrão: topo do mapa)
     if (sc.soundFollowRotation && listener.rotation) best.dir = best.dir - (listener.rotation * Math.PI / 180);
-    const vol = Math.min(1, Math.pow(10, best.volDb / 20));
+    // volume do som (campo "vol%") e volume geral dos sons de token valem também para quem ouve pela rede
+    const vol = Math.min(1, Math.pow(10, best.volDb / 20) * Math.max(0, inst.vol ?? 1) * this.master);
     return { audible: vol > 0.004, vol, cutoff: Math.max(200, best.cutoff), dir: best.dir, volDb: best.volDb };
   }
 
@@ -345,9 +351,33 @@ export class Spatial {
     App.render?.dirty();
   }
   touch() { this._dirty = true; this.autoSyncSoon(); } // algo mudou (token/porta/parede)
-  setPaused(p) { // intervalo com "pausar música" ligado: silencia os sons de token
-    this._paused = !!p;
-    for (const [, c] of this._gmLocal || []) { try { c.gain.gain.value = p ? 0 : c.base; } catch (e) {} }
+  setPaused(p) { this._breakP = !!p; this._syncPaused(); } // intervalo com "pausar música" ligado: silencia os sons de token
+  setSilenced(b) { this._silencedP = !!b; this._syncPaused(); } // "silenciar tudo" do painel (os loops continuam, só mudos)
+  get silenced() { return this._silencedP; }
+  _syncPaused() {
+    this._paused = this._breakP || this._silencedP;
+    for (const [, c] of this._gmLocal || []) { try { c.gain.gain.value = this._paused ? 0 : c.base; } catch (e) {} }
+    this._dirty = true; this.recalcAll(true);
+    App.ui?.refreshAudibility?.();
+  }
+  _gmBase(inst) { return Math.min(1.4, inst.vol * this.master) * 0.7; }
+  // volume geral dos sons de token: vale na hora para jogadores e para o monitor do mestre, e fica salvo na campanha
+  setMaster(v) {
+    this.master = Math.min(1, Math.max(0, +v || 0));
+    if (App.state?.campaign?.settings) { App.state.campaign.settings.tokenSoundVol = this.master; App.state.markDirty?.(); }
+    this._refreshGmGain();
+    this._dirty = true; this.recalcAll(true);
+  }
+  _refreshGmGain() {
+    for (const [id, c] of this._gmLocal || []) { const inst = this.active.get(id); if (!inst) continue; c.base = this._gmBase(inst); try { c.gain.gain.value = this._paused ? 0 : c.base; } catch (e) {} }
+  }
+  // volume de UM som de token, ao vivo (sem reiniciar): atualiza o token (salvo na campanha) e a instância que estiver tocando
+  setSoundVol(tok, idx, v) {
+    const s = tok?.sounds?.[idx]; if (!s) return;
+    s.volume = Math.min(1.4, Math.max(0, +v || 0));
+    for (const inst of this.active.values()) if (inst.tokenId === tok.id && inst.slot === idx) inst.vol = s.volume;
+    App.state?.markDirty?.();
+    this._refreshGmGain();
     this._dirty = true; this.recalcAll(true);
   }
 

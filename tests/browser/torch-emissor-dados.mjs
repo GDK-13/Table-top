@@ -183,7 +183,6 @@ await t('dados: jogador rola pela ficha e VÊ o resultado dentro da ficha (total
   // o cartão está realmente visível por cima da ficha (não coberto)
   const visible = await A.evaluate(() => { document.querySelector('.ficha-rolls').style.pointerEvents = 'auto'; const r = document.querySelector('.ficha-roll').getBoundingClientRect(); const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!el.closest('.ficha-roll'); });
   assert.equal(visible, true, 'cartão visível acima do iframe');
-  await A.screenshot({ path: '/tmp/ficha-roll.png' });
 });
 await t('dados: o mestre também vê alto/baixo no histórico, no popup e ao rolar pela ficha do jogador', async () => {
   await A.evaluate(() => App.ficha.close());
@@ -222,8 +221,6 @@ await t('.vtt.zip de exemplo (criado antes destas funções) importa e a mesa ab
   assert.ok(r.scenes >= 2 && r.tokens >= 8, JSON.stringify(r));
 });
 
-await A.screenshot({ path: '/tmp/player-torch.png' });
-await host.screenshot({ path: '/tmp/host-torch.png' });
 const real = errs.filter(e => !/favicon|WebRTC|ICE|Failed to load resource/.test(e));
 if (real.length) { fail++; process.exitCode = 1; console.error('ERROS NO CONSOLE:\n', real.slice(0, 8).join('\n')); }
 console.log(`\n${ok} ok, ${fail} falhas`);

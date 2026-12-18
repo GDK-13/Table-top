@@ -11,6 +11,8 @@ import { AMB_MODES, ambModeTip } from './audio.js';
 const $ = (sel) => document.querySelector(sel);
 const auIcon = svgIcon; // o painel de áudio usa a mesma biblioteca de ícones
 
+const normQ = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
 export class UI {
   constructor() {
     this.root = $('#ui');
@@ -1143,6 +1145,7 @@ export class UI {
         el('button', { class: 'au-tbtn', title: 'Próxima faixa', onclick: () => A.next() }, auIcon('next', 16)),
         el('span', { class: 'au-tsep' }),
         R.repeatBtn, R.shfBtn),
+      el('button', { class: 'btn small warn au-panic', title: 'Silêncio total: some com tudo em ~0,6 s — música, efeitos, ambiente e sons de token (Shift+0)', onclick: () => this.audioPanic() }, auIcon('stop', 14), ' Silêncio total'),
       el('div', { class: 'au-master-vu' }, el('span', { class: 'au-vu-lbl' }, 'Saída'), el('div', { class: 'au-vu' }, R.meterFill)),
     );
 
@@ -1151,8 +1154,11 @@ export class UI {
     const mus = this._auCard('music', 'Músicas', auIcon('list', 16), { right: R.trackCount });
     R.trackList = el('div', { class: 'au-list' });
     dropify(mus.body, (f) => A.addTrack(f));
+    R.trackQ = ''; R.sfxQ = '';
+    R.trackFilter = el('input', { class: 'inp tiny grow au-filter', type: 'search', placeholder: 'Filtrar músicas…', 'aria-label': 'Filtrar músicas' });
+    R.trackFilter.addEventListener('input', () => { R.trackQ = R.trackFilter.value; this._renderTracks(); });
     mus.body.append(
-      el('div', { class: 'row end' }, el('button', { class: 'btn tiny', onclick: () => pick((f) => A.addTrack(f)) }, auIcon('plus', 13), ' Adicionar')),
+      el('div', { class: 'row' }, R.trackFilter, el('button', { class: 'btn tiny', onclick: () => pick((f) => A.addTrack(f)) }, auIcon('plus', 13), ' Adicionar')),
       R.trackList,
       el('p', { class: 'au-drop-hint hint' }, 'Solte os arquivos aqui para adicioná-los'),
     );
@@ -1162,9 +1168,12 @@ export class UI {
     const sfxC = this._auCard('sfx', 'Efeitos', auIcon('zap', 16), { right: R.sfxCount });
     R.sfxGrid = el('div', { class: 'au-sfx-grid' });
     dropify(sfxC.body, (f) => A.addSfx(f));
+    R.sfxFilter = el('input', { class: 'inp tiny grow au-filter', type: 'search', placeholder: 'Filtrar efeitos…', 'aria-label': 'Filtrar efeitos' });
+    R.sfxFilter.addEventListener('input', () => { R.sfxQ = R.sfxFilter.value; this._renderSfx(); });
     sfxC.body.append(
-      el('div', { class: 'row end' }, el('button', { class: 'btn tiny', onclick: () => pick((f) => A.addSfx(f)) }, auIcon('plus', 13), ' Adicionar')),
+      el('div', { class: 'row' }, R.sfxFilter, el('button', { class: 'btn tiny', onclick: () => pick((f) => A.addSfx(f)) }, auIcon('plus', 13), ' Adicionar')),
       R.sfxGrid,
+      el('p', { class: 'hint' }, 'Atalhos: Shift+1…9 tocam os 9 primeiros efeitos.'),
       el('p', { class: 'au-drop-hint hint' }, 'Solte os arquivos aqui para adicioná-los'),
     );
 
@@ -1225,9 +1234,16 @@ export class UI {
     R.tokenCount = el('span', { class: 'au-count' });
     const tok = this._auCard('tokens', 'Sons de token', auIcon('crosshair', 16), { right: R.tokenCount, open: (this._audioSecs().tokens ?? (App.spatial.active.size > 0)) });
     R.audibility = el('div', { class: 'au-auds' });
+    R.tokList = el('div', { class: 'au-toks' });
+    const S = App.spatial;
+    R.tokFader = this._auFader({ label: 'Volume dos sons de token', icon: auIcon('vol', 15), get: () => S.master, set: (v) => S.setMaster(v), mute: { get: () => S.silenced, set: (v) => S.setSilenced(v) }, meter: false, def: 1 });
     tok.body.append(
-      el('button', { class: 'btn small warn', onclick: () => App.spatial.stopAll() }, auIcon('stop', 14), ' Parar todos'),
-      el('p', { class: 'hint' }, 'Toque os sons no menu do token selecionado (teclas 1–4; 0 para).'),
+      R.tokFader.row,
+      el('div', { class: 'row' },
+        el('button', { class: 'btn small warn', onclick: () => S.stopAll() }, auIcon('stop', 14), ' Parar todos')),
+      R.tokList,
+      el('p', { class: 'hint' }, 'Toque, ajuste o volume ao vivo e ligue/desligue emissores daqui, sem selecionar o token (no mapa: teclas 1–4; 0 para).'),
+      el('div', { class: 'au-sub' }, 'Quem está ouvindo'),
       R.audibility,
     );
 
@@ -1240,6 +1256,8 @@ export class UI {
         const w = Math.round(clamp(v, 0, 1) * 100) + '%';
         for (const f of fills) f.style.width = w;
       }
+      const nowT = performance.now();
+      if (nowT - (R._lastTs || 0) > 500) { R._lastTs = nowT; const sg = this._tokSig(); if (sg !== R._tsSig) { R._tsSig = sg; this._renderTokSounds(); } }
       const elx = A._els[A._activeEl];
       if (elx && elx.src && isFinite(elx.duration) && elx.duration > 0) {
         R.progWrap.classList.remove('hidden');
@@ -1252,6 +1270,7 @@ export class UI {
     this._renderTracks();
     this._renderSfx();
     this._renderAmbient();
+    R._tsSig = this._tokSig(); this._renderTokSounds();
     this._audioSyncPlayer();
     this.refreshAudibility();
     pane.scrollTop = scroll;
@@ -1259,29 +1278,38 @@ export class UI {
   _renderTracks() {
     const R = this._audioRefs; if (!R?.trackList) return;
     const A = App.audio;
+    const q = normQ(R.trackQ);
     R.trackList.innerHTML = '';
+    if (R.trackFilter) R.trackFilter.style.display = A.tracks.length >= 6 || q ? '' : 'none'; // só incomoda quando a lista é grande
+    let shown = 0;
     A.tracks.forEach((t, i) => {
+      if (q && !normQ(t.name).includes(q)) return;
+      shown++;
       const v = Math.round((t.vol ?? 1) * 100);
       const volChip = el('button', { class: `au-tvol${v !== 100 ? ' dim' : ''}`, title: 'Volume desta faixa' }, v + '%');
       volChip.addEventListener('click', () => this._trackVolPop(i, volChip));
+      const mv = (dir, txt, title) => el('button', { class: 'ibtn-s au-mv', title, disabled: (dir < 0 ? i === 0 : i === A.tracks.length - 1) ? true : null, onclick: () => { if (A.moveTrack(i, dir)) this._renderTracks(); } }, txt);
       R.trackList.appendChild(el('div', { class: `au-track${i === A.current ? ' now' : ''}`, 'data-i': i },
         el('span', { class: 'au-num' }, String(i + 1).padStart(2, '0')),
         el('span', { class: 'au-eq' }, el('i'), el('i'), el('i')),
         el('button', { class: 'au-name ellipsis', title: (t.name || '') + ' — clique para tocar', onclick: () => A.play(i) }, t.name),
+        q ? null : el('span', { class: 'au-mvs' }, mv(-1, '▲', 'Subir na lista'), mv(1, '▼', 'Descer na lista')),
         volChip,
         el('button', { class: 'ibtn-s warn', title: 'Remover faixa', onclick: () => { A.removeTrack(i); this._renderTracks(); this._audioSyncPlayer(); } }, auIcon('trash', 14))));
     });
     if (!A.tracks.length) R.trackList.appendChild(el('p', { class: 'hint au-empty' }, 'Nenhuma faixa. Use "Adicionar" ou arraste arquivos de áudio aqui.'));
+    else if (!shown) R.trackList.appendChild(el('p', { class: 'hint au-empty' }, 'Nenhuma faixa com esse nome.'));
     if (R.trackCount) R.trackCount.textContent = A.tracks.length ? `${A.tracks.length} ${A.tracks.length === 1 ? 'faixa' : 'faixas'}` : '';
   }
-  _trackVolPop(i, chip) { // volume individual da faixa (10–140%)
+  _trackVolPop(i, chip, kind = 'track') { // volume individual da faixa ou do efeito (10–140%)
     this.closeMenus();
     const A = App.audio;
-    const t = A.tracks[i]; if (!t) return;
+    const t = kind === 'sfx' ? A.sfx.find(x => x.id === i) : A.tracks[i]; if (!t) return;
+    const setV = (v) => kind === 'sfx' ? A.setSfxVol(i, v) : A.setTrackVol(i, v);
     const pct = el('span', { class: 'au-pct', style: { minWidth: '44px', textAlign: 'right' } }, Math.round((t.vol ?? 1) * 100) + '%');
     const slider = el('input', { type: 'range', min: 10, max: 140, value: Math.round((t.vol ?? 1) * 100) });
     slider.addEventListener('input', () => {
-      A.setTrackVol(i, slider.value / 100);
+      setV(slider.value / 100);
       pct.textContent = slider.value + '%';
       chip.textContent = slider.value + '%';
       chip.classList.toggle('dim', +slider.value !== 100);
@@ -1289,7 +1317,7 @@ export class UI {
     const m = el('div', { class: 'ctx-menu au-volpop' },
       el('div', { class: 'row spread' }, el('span', { class: 'hint' }, `Volume de "${t.name}"`), pct),
       slider,
-      el('button', { class: 'ctx-item', onclick: () => { A.setTrackVol(i, 1); this.closeMenus(); this._renderTracks(); } }, 'Restaurar 100%'));
+      el('button', { class: 'ctx-item', onclick: () => { setV(1); this.closeMenus(); kind === 'sfx' ? this._renderSfx() : this._renderTracks(); } }, 'Restaurar 100%'));
     document.body.appendChild(m);
     const r = chip.getBoundingClientRect();
     m.style.left = clamp(r.right - 230, 8, innerWidth - 246) + 'px';
@@ -1300,16 +1328,32 @@ export class UI {
   _renderSfx() {
     const R = this._audioRefs; if (!R?.sfxGrid) return;
     const A = App.audio;
+    const q = normQ(R.sfxQ);
     R.sfxGrid.innerHTML = '';
-    A.sfx.forEach((s) => {
+    if (R.sfxFilter) R.sfxFilter.style.display = A.sfx.length >= 8 || q ? '' : 'none';
+    let shown = 0;
+    A.sfx.forEach((s, idx) => {
+      if (q && !normQ(s.name).includes(q)) return;
+      shown++;
+      const v = Math.round((s.vol ?? 1) * 100);
+      const chip = el('button', { class: `au-tvol${v !== 100 ? ' dim' : ''}`, title: 'Volume deste efeito' }, v + '%');
+      chip.addEventListener('click', (e) => { e.stopPropagation(); this._trackVolPop(s.id, chip, 'sfx'); });
       const tile = el('div', { class: 'au-sfx' },
-        el('button', { class: 'au-sfx-play', title: (s.name || '') + ' — clique para tocar', onclick: () => { A.playSfx(s.id); tile.classList.remove('pulse'); void tile.offsetWidth; tile.classList.add('pulse'); } },
+        el('button', { class: 'au-sfx-play', title: (s.name || '') + ' — clique para tocar' + (idx < 9 ? ` (Shift+${idx + 1})` : ''), onclick: () => { A.playSfx(s.id); tile.classList.remove('pulse'); void tile.offsetWidth; tile.classList.add('pulse'); } },
           auIcon('play', 14), el('span', { class: 'ellipsis' }, s.name)),
+        el('div', { class: 'au-sfx-foot' }, chip, idx < 9 ? el('span', { class: 'au-hk', title: `Atalho: Shift+${idx + 1}` }, '⇧' + (idx + 1)) : null),
         el('button', { class: 'au-sfx-x', title: 'Remover efeito', onclick: (e) => { e.stopPropagation(); A.removeSfx(s.id); this._renderSfx(); } }, auIcon('cross', 12)));
       R.sfxGrid.appendChild(tile);
     });
     if (!A.sfx.length) R.sfxGrid.appendChild(el('p', { class: 'hint au-empty' }, 'Nenhum efeito. Use "Adicionar" ou arraste arquivos de áudio aqui.'));
+    else if (!shown) R.sfxGrid.appendChild(el('p', { class: 'hint au-empty' }, 'Nenhum efeito com esse nome.'));
     if (R.sfxCount) R.sfxCount.textContent = A.sfx.length ? `${A.sfx.length} ${A.sfx.length === 1 ? 'efeito' : 'efeitos'}` : '';
+  }
+  // silêncio total (botão e Shift+0)
+  audioPanic() {
+    if (!App.state.isHost) return;
+    App.audio.panic();
+    this.toast('Silêncio total.', 'info', 1400);
   }
   // cartão Ambiente: um bloco por grupo (switch, nome, sons, intervalo, modo)
   _renderAmbient() {
@@ -1477,6 +1521,41 @@ export class UI {
     if (App.state.isHost) this._audioSyncPlayer();
   }
 
+  // assinatura do que aparece na lista de sons de token (volume fica de fora: arrastar o slider não pode reconstruir a lista)
+  _tokSig() {
+    const S = App.spatial;
+    return (App.state.scene()?.tokens || []).filter(t => (t.sounds || []).some(x => x.hash)).map(t =>
+      [t.id, t.name, t.type, t.emitOn === false ? 0 : 1, ...t.sounds.map((x, i) => [x.name, x.hash ? 1 : 0, x.loop ? 1 : 0, x.auto ? 1 : 0, [...S.active.values()].some(a => a.tokenId === t.id && a.slot === i) ? 1 : 0].join(':'))].join('|')).join('\n');
+  }
+  _renderTokSounds() {
+    const R = this._audioRefs; if (!R?.tokList) return;
+    const S = App.spatial;
+    const toks = (App.state.scene()?.tokens || []).filter(t => (t.sounds || []).some(x => x.hash));
+    R.tokList.innerHTML = '';
+    for (const t of toks) {
+      const emitter = t.type === 'source' || t.sounds.some(x => x.auto);
+      const on = t.emitOn !== false;
+      const sw = emitter ? el('button', { class: `au-switch${on ? ' on' : ''}`, role: 'switch', 'aria-label': `Emissor ${t.name}`, title: on ? 'Desligar o emissor' : 'Ligar o emissor' }) : null;
+      sw?.addEventListener('click', () => this.toggleEmitter(t));
+      const rows = t.sounds.map((x, i) => {
+        if (!x.hash) return null;
+        const playing = [...S.active.values()].some(a => a.tokenId === t.id && a.slot === i);
+        const pct = el('span', { class: 'au-pct' }, Math.round((x.volume ?? 1) * 100) + '%');
+        const sl = el('input', { type: 'range', min: 0, max: 140, value: Math.round((x.volume ?? 1) * 100), 'aria-label': `Volume de ${x.name || 'som ' + (i + 1)}` });
+        sl.addEventListener('input', () => { S.setSoundVol(t, i, sl.value / 100); pct.textContent = sl.value + '%'; });
+        return el('div', { class: 'au-tk-snd' },
+          el('button', { class: `ibtn-s${playing ? ' on' : ''}`, title: playing ? 'Parar' : 'Tocar', onclick: () => { if (playing) S.stopSlot(t.id, i); else S.play(t, i); } }, auIcon(playing ? 'stop' : 'play', 13)),
+          el('span', { class: 'au-tk-sname ellipsis', title: x.name || '' }, (x.name || `Som ${i + 1}`) + (x.loop ? ' ↻' : '') + (x.auto ? ' ·auto' : '')),
+          sl, pct);
+      });
+      R.tokList.appendChild(el('div', { class: `au-tk${emitter && !on ? ' off' : ''}` },
+        el('div', { class: 'row spread' },
+          el('button', { class: 'au-tk-name ellipsis grow', title: 'Selecionar e ir até o token no mapa', onclick: () => { App.tokens.select([t.id]); App.render.panTo(t.x, t.y); } }, t.name || 'Token'),
+          emitter ? el('span', { class: 'hint' }, t.type === 'source' ? 'emissor' : 'auto') : null, sw),
+        ...rows));
+    }
+    if (!toks.length) R.tokList.appendChild(el('p', { class: 'hint au-empty' }, 'Nenhum token com sons nesta cena. Crie um Emissor de som ou adicione sons a um token.'));
+  }
   refreshAudibility() {
     const R = this._audioRefs;
     const box = R?.audibility; if (!box || !App.state.isHost) return;

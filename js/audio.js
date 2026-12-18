@@ -115,7 +115,7 @@ export class AudioEngine {
   _persistAudio() { // lista de faixas, efeitos e grupos ambiente salva na campanha (excluir antes só valia até recarregar)
     App.state.campaign.audio = App.state.campaign.audio || { tracks: [], sfx: [] };
     App.state.campaign.audio.tracks = this.tracks.map(t => ({ id: t.id, name: t.name, hash: t.hash, vol: t.vol ?? 1 }));
-    App.state.campaign.audio.sfx = this.sfx.map(s => ({ id: s.id, name: s.name, hash: s.hash }));
+    App.state.campaign.audio.sfx = this.sfx.map(s => ({ id: s.id, name: s.name, hash: s.hash, vol: s.vol ?? 1 }));
     App.state.campaign.audio.ambient = this.ambient.map(g => ({ id: g.id, name: g.name, sfxIds: [...g.sfxIds], minSec: g.minSec, maxSec: g.maxSec, mode: g.mode, on: g.on, volMin: g.volMin, volMax: g.volMax }));
     App.state.markDirty();
   }
@@ -217,7 +217,7 @@ export class AudioEngine {
     this.addSfxRef({ id: uid('sfx'), name: file.name.replace(/\.[^.]+$/, ''), hash: rec.hash });
   }
   addSfxRef(ref) { // idem addTrackRef: registro de asset já gravado
-    this.sfx.push({ id: ref.id, name: ref.name, hash: ref.hash });
+    this.sfx.push({ id: ref.id, name: ref.name, hash: ref.hash, vol: ref.vol ?? 1 });
     this._persistAudio();
     App.ui?.rebuildAudioList('sfx');
   }
@@ -233,9 +233,39 @@ export class AudioEngine {
     const src = ctx.createBufferSource();
     src.buffer = s.buf;
     const g = ctx.createGain(); // ganho da fonte: 1 normal, menor quando o ambiente sorteia volume baixo
-    g.gain.value = (vol === undefined || vol === null) ? 1 : Math.min(1, Math.max(0, +vol || 0));
+    const own = Math.min(1.4, Math.max(0, s.vol ?? 1)); // volume do próprio efeito (chip de volume no cartão)
+    g.gain.value = own * ((vol === undefined || vol === null) ? 1 : Math.min(1, Math.max(0, +vol || 0)));
     src.connect(g); g.connect(this.sfxGain);
+    (this._sfxSrc ||= new Set()).add(src);
+    src.onended = () => this._sfxSrc.delete(src);
     src.start();
+  }
+  setSfxVol(id, v) { const s = this.sfx.find(x => x.id === id); if (!s) return; s.vol = Math.min(1.4, Math.max(0.1, +v || 1)); this._persistAudio(); }
+  stopAllSfx() { for (const src of [...(this._sfxSrc || [])]) { try { src.stop(); } catch (e) {} } this._sfxSrc?.clear(); }
+  // mover uma faixa na lista (a faixa que está tocando continua marcada)
+  moveTrack(i, dir) {
+    const j = i + dir;
+    if (i < 0 || j < 0 || i >= this.tracks.length || j >= this.tracks.length) return false;
+    [this.tracks[i], this.tracks[j]] = [this.tracks[j], this.tracks[i]];
+    if (this.current === i) this.current = j; else if (this.current === j) this.current = i;
+    this._persistAudio();
+    return true;
+  }
+  // SILÊNCIO TOTAL: some com tudo em ~0,6 s (a rádio também, pois sai do mesmo barramento) — música pausada, efeitos e
+  // grupos ambiente parados, sons de token parados. O volume volta ao normal logo depois, sem estourar o próximo som.
+  panic() {
+    const ctx = this.ctx;
+    if (ctx && this.master) { try { this.master.gain.cancelScheduledValues(ctx.currentTime); this.master.gain.setTargetAtTime(0, ctx.currentTime, 0.15); } catch (e) {} }
+    this.ambientStopAll();
+    clearTimeout(this._panicT);
+    this._panicT = setTimeout(() => {
+      if (this.playing()) this.pause();
+      this.stopAllSfx();
+      App.spatial?.stopAll?.();
+      try { this.master?.gain.cancelScheduledValues(this.ctx.currentTime); } catch (e) {}
+      this.applyVolumes();
+      App.ui?.syncAudioUI?.();
+    }, ctx ? 650 : 0);
   }
 
   // ---------- sons ambiente (tocam sozinhos em intervalos sorteados) ----------

@@ -179,12 +179,13 @@ await t('som automático com repetição agenda a próxima rodada dentro do inte
   assert.equal(sp.active.size, 1, 'tocou de novo sozinho');
   sp.stopAll(); for (const tm of sp._autoTimers.values()) clearTimeout(tm.h);
 });
-await t('editar o som (volume) recria o automático; apagar o token para o som', () => {
+await t('editar volume/alcance de um som automático vale ao vivo (sem reiniciar); trocar loop/arquivo reinicia; apagar o token para', () => {
   const tk = emitter([snd()]); const sp = mkHost([tk]);
   sp.autoSync(); const id1 = [...sp.active.keys()][0];
-  tk.sounds[0].volume = 0.5; sp.autoSync();
-  assert.equal(sp.active.size, 1); assert.notEqual([...sp.active.keys()][0], id1);
-  assert.equal([...sp.active.values()][0].vol, 0.5);
+  tk.sounds[0].volume = 0.5; tk.sounds[0].range = 20; sp.autoSync();
+  assert.equal(sp.active.size, 1); assert.equal([...sp.active.keys()][0], id1, 'mesma instância');
+  assert.equal(sp.active.get(id1).vol, 0.5); assert.equal(sp.active.get(id1).range, 20);
+  tk.sounds[0].loop = false; sp.autoSync(); assert.notEqual([...sp.active.keys()][0], id1, 'loop mudou: recria');
   scene.tokens = []; sp.autoSync(); assert.equal(sp.active.size, 0);
 });
 await t('som sem "automático" não toca sozinho (tokens antigos continuam manuais)', () => {
@@ -203,6 +204,51 @@ await t('emissor nunca chega ao jogador (token invisível) e a luz da tocha não
   App.fog = { ready: false };
   assert.equal(st.canSeeToken({ role: 'player' }, tk), false);
 });
+
+// ---------------- QoL do áudio ----------------
+const { AudioEngine: Audio } = await import('../js/audio.js');
+await t('volume do som e volume geral valem para quem ouve pela rede (antes só o monitor do mestre era afetado)', () => {
+  const tk = emitter([snd()]); const sp = mkHost([tk]);
+  const sc = scene, L = { x: 400, y: 300 };
+  const mk = (vol) => ({ tokenId: tk.id, pos: { x: tk.x, y: tk.y }, range: 12, vol, loop: true, throughWalls: false, spatial: true });
+  const full = sp._computeFrom(sc, L, mk(1)).vol, half = sp._computeFrom(sc, L, mk(0.5)).vol;
+  assert.ok(full > 0.5 && full < 1); assert.ok(Math.abs(half - full * 0.5) < 1e-6, `${half} ≈ ${full / 2}`);
+  sp.master = 0.5; assert.ok(Math.abs(sp._computeFrom(sc, L, mk(1)).vol - full * 0.5) < 1e-6);
+  sp.master = 0; assert.equal(sp._computeFrom(sc, L, mk(1)).audible, false);
+});
+await t('setSoundVol muda a instância tocando e o token; setMaster persiste na campanha', () => {
+  const tk = emitter([snd()]); const sp = mkHost([tk]);
+  App.state.campaign = { settings: {} }; App.state.markDirty = () => {};
+  sp.autoSync(); const inst = [...sp.active.values()][0];
+  sp.setSoundVol(tk, 0, 0.3); assert.equal(inst.vol, 0.3); assert.equal(tk.sounds[0].volume, 0.3);
+  sp.setSoundVol(tk, 0, 9); assert.equal(tk.sounds[0].volume, 1.4, 'limite de 140%');
+  sp.setMaster(0.6); assert.equal(App.state.campaign.settings.tokenSoundVol, 0.6);
+  sp.setMaster(7); assert.equal(sp.master, 1);
+  sp.stopAll();
+});
+await t('silenciar tudo: o som segue ativo (só mudo para os jogadores) e volta ao desligar; intervalo e silêncio se combinam', () => {
+  const tk = emitter([snd()]); const sp = mkHost([tk]);
+  sp.autoSync(); sp.setSilenced(true);
+  assert.equal(sp._paused, true); assert.equal(sp.active.size, 1);
+  sp.setPaused(true); sp.setSilenced(false); assert.equal(sp._paused, true, 'intervalo ainda pausa');
+  sp.setPaused(false); assert.equal(sp._paused, false);
+  sp.stopAll();
+});
+if (Audio) {
+  const mkA = () => { const a = Object.create(Audio.prototype); a.tracks = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }]; a.sfx = [{ id: 's1', name: 'x' }]; a.current = 1; a._persistAudio = () => {}; return a; };
+  await t('reordenar faixas: a que está tocando continua marcada; limites respeitados', () => {
+    const a = mkA();
+    assert.equal(a.moveTrack(1, -1), true); assert.deepEqual(a.tracks.map(x => x.id), ['b', 'a', 'c']); assert.equal(a.current, 0);
+    assert.equal(a.moveTrack(0, -1), false); assert.equal(a.moveTrack(2, 1), false);
+    a.moveTrack(1, 1); assert.deepEqual(a.tracks.map(x => x.id), ['b', 'c', 'a']); assert.equal(a.current, 0);
+    a.current = 2; a.moveTrack(1, 1); assert.equal(a.current, 1, 'faixa trocada com a tocando acompanha');
+  });
+  await t('volume por efeito: limites 10–140% e persistência no registro', () => {
+    const a = mkA(); let saved = 0; a._persistAudio = () => saved++;
+    a.setSfxVol('s1', 0.01); assert.equal(a.sfx[0].vol, 0.1);
+    a.setSfxVol('s1', 5); assert.equal(a.sfx[0].vol, 1.4); assert.equal(saved, 2);
+  });
+}
 
 console.log(`\n${ok} testes ok`);
 process.exit(process.exitCode || 0); // temporizadores do Spatial/autosave não seguram o processo

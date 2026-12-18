@@ -109,6 +109,7 @@ export function el(tag, attrs = {}, ...children) {
     else if (k === 'style' && typeof v === 'object') Object.assign(n.style, v);
     else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
     else if (k === 'html') n.innerHTML = v;
+    else if (k === 'draggable') n.setAttribute(k, v ? 'true' : 'false'); // enumerado: draggable="" valeria "auto" (div não arrasta)
     else if (v === true) n.setAttribute(k, '');
     else if (v !== false) n.setAttribute(k, v);
   }
