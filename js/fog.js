@@ -101,12 +101,15 @@ export class Fog {
       return pl;
     };
     for (const key of keys) {
-      const polys = [], dim = [];
+      const polys = [], dim = [], srcs = [];
       for (const tok of this.visionTokens(key)) {
-        polys.push(poly(tok, tok.vision * sc.grid.size));
-        if (tok.visionDim > 0) dim.push(poly(tok, (tok.vision + tok.visionDim) * sc.grid.size)); // penumbra: alcance extra com luz fraca
+        const pi = polys.push(poly(tok, tok.vision * sc.grid.size)) - 1;
+        let di = -1;
+        if (tok.visionDim > 0) di = dim.push(poly(tok, (tok.vision + tok.visionDim) * sc.grid.size)) - 1; // penumbra: alcance extra com luz fraca
+        // srcs: centro e raios de cada fonte, para o esmaecimento radial suave (polys/dim continuam sendo o recorte pelas paredes)
+        srcs.push({ x: tok.x, y: tok.y, R: tok.vision * sc.grid.size, D: Math.max(0, tok.visionDim || 0) * sc.grid.size, pi, di });
       }
-      this.vis.set(key, { polys, dim, stamp });
+      this.vis.set(key, { polys, dim, srcs, stamp });
     }
     // tochas acesas: luz da cena, igual para todos os jogadores (compartilhada ou individual), cortada pelas paredes
     const lights = [];
@@ -210,6 +213,7 @@ export class Fog {
     const sc = this.scene();
     const v = this.vis.get(this.scopeKey(part)) || { polys: [] };
     return { mode: sc.fog.mode, scope: sc.fog.scope, soft: sc.fog.soft !== false, polys: v.polys, dim: v.dim || [],
+      srcs: (v.srcs || []).map(r => ({ x: Math.round(r.x), y: Math.round(r.y), R: Math.round(r.R), D: Math.round(r.D), pi: r.pi, di: r.di })),
       lights: (this.lights || []).map(L => ({ id: L.id, x: Math.round(L.x), y: Math.round(L.y), R: Math.round(L.R), D: Math.round(L.D), c: L.c, i: L.i, f: L.f, poly: L.poly, dpoly: L.dpoly })),
       painted: sc.fog.painted || [], seq: App.state.nextSeq() };
   }
@@ -266,7 +270,7 @@ export class Fog {
     if (cached && cached.stamp === stamp) return cached.canvas;
     const c = cached?.canvas && cached.canvas.width === this.maskW && cached.canvas.height === this.maskH ? cached.canvas : mkCanvas(this.maskW, this.maskH);
     const painted = draft ? [...(sc.fog.painted || []), draft] : (sc.fog.painted || []); // a pincelada em curso aparece na hora (só no mestre)
-    composeFog(c, this.scale, { painted, bright: v.polys, dim: v.dim, lights: this.lights, auto: sc.fog.mode === 'auto' || sc.fog.mode === 'mixed', soft: softPx(sc.grid.size, this.scale, sc.fog.soft) });
+    composeFog(c, this.scale, { painted, bright: v.polys, dim: v.dim, srcs: v.srcs, grid: sc.grid.size, smooth: sc.fog.soft !== false, lights: this.lights, auto: sc.fog.mode === 'auto' || sc.fog.mode === 'mixed', soft: softPx(sc.grid.size, this.scale, sc.fog.soft) });
     this._localCache.set(key, { canvas: c, stamp });
     return c;
   }
@@ -303,7 +307,7 @@ export class Fog {
     }
     c._hasFrame = true;
     composeFog(c, s, {
-      painted: fog.painted || [], bright: fog.polys || [], dim: fog.dim || [], lights: fog.lights || [],
+      painted: fog.painted || [], bright: fog.polys || [], dim: fog.dim || [], srcs: fog.srcs, grid: App.state.view.grid?.size || 100, smooth: fog.soft !== false, lights: fog.lights || [],
       auto: fog.mode === 'auto' || fog.mode === 'mixed',
       soft: softPx(App.state.view.grid?.size || 100, s, fog.soft),
     });
@@ -325,6 +329,23 @@ export function drawPaintOp(ctx, op, s) {
   } else if (op.shape === 'cells') { // células inteiras da grade (alinhado à grade; o op carrega g/ox/oy, então vale em qualquer tela)
     for (const [cx, cy] of op.cells || []) ctx.fillRect((op.ox + cx * op.g) * s, (op.oy + cy * op.g) * s, op.g * s + 0.5, op.g * s + 0.5);
   }
+}
+// apaga (na camada) uma fonte de luz com queda radial suave, recortada pelo polígono de visão
+function falloffFill(l, s, poly, x, y, R, D, a, grid) {
+  const Rt = R + D;
+  if (!poly || Rt <= 0) return;
+  const feather = D + Math.min(R * (D > 0 ? 0.2 : 0.3), grid * (D > 0 ? 0.6 : 0.9)); // a queda começa um pouco antes do raio pleno
+  const inner = Math.max(0, Rt - feather);
+  l.save();
+  polyPath(l, poly, s); l.clip();
+  const gr = l.createRadialGradient(x * s, y * s, 0, x * s, y * s, Rt * s);
+  gr.addColorStop(0, `rgba(0,0,0,${a})`);
+  gr.addColorStop(Math.min(1, inner / Rt), `rgba(0,0,0,${a})`);
+  const N = 8;
+  for (let k = 1; k <= N; k++) { const t = k / N; gr.addColorStop(Math.min(1, (inner + t * feather) / Rt), `rgba(0,0,0,${(a * (0.5 + 0.5 * Math.cos(Math.PI * t))).toFixed(3)})`); }
+  l.fillStyle = gr;
+  l.fillRect(0, 0, l.canvas.width, l.canvas.height);
+  l.restore();
 }
 function polyPath(ctx, poly, s) { ctx.beginPath(); poly.forEach((p, i) => i ? ctx.lineTo(p.x * s, p.y * s) : ctx.moveTo(p.x * s, p.y * s)); ctx.closePath(); }
 
@@ -387,6 +408,15 @@ export function composeFog(c, s, o) {
     }, soft * 0.5, 1);
   }
   if (o.auto) {
+    if (o.smooth && o.srcs) {
+      // transição suave: plena até o raio, depois cai em cosseno até a névoa (na penumbra, ao longo dela; sem penumbra, nas
+      // últimas ~0,3 do raio, no máx. 0,9 célula). Uma passada para toda a visão e outra para todas as tochas (a intensidade
+      // da tocha entra no próprio gradiente); o recorte pelo polígono mantém as paredes nítidas.
+      const g = o.grid || 100;
+      if (o.srcs.length) eraseWith((l) => { for (const r of o.srcs) falloffFill(l, s, (r.di >= 0 ? o.dim?.[r.di] : null) || o.bright?.[r.pi], r.x, r.y, r.R, r.D, 1, g); }, soft, 1);
+      if (o.lights?.length) eraseWith((l) => { for (const L of o.lights) falloffFill(l, s, L.dpoly || L.poly, L.x, L.y, L.R, L.D, Math.min(1, Math.max(0.1, L.i || 1)), g); }, soft, 1);
+      return c;
+    }
     if (o.dim?.length) eraseWith((l) => { for (const poly of o.dim) { polyPath(l, poly, s); l.fill(); } }, soft, DIM_CLEAR);
     if (o.bright?.length) eraseWith((l) => { for (const poly of o.bright) { polyPath(l, poly, s); l.fill(); } }, soft, 1);
     // tochas: a intensidade (10–100%) define quanto da névoa cada luz limpa; luzes de mesma intensidade compartilham a passada
